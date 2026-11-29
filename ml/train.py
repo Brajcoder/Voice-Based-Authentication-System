@@ -1,32 +1,48 @@
 """
 Training script for Voice-Based Authentication System.
-Trains the VoiceEmbeddingCNN backbone on speaker identification using VoxCeleb dataset.
+
+Implements deliverable 11: trains the VoiceEmbeddingCNN backbone for speaker
+identification on a VoxCeleb-style directory layout, with a stratified
+train/validation split, noise augmentation, best-checkpoint saving and a
+configurable dataset path (CLI flag or environment variable).
 """
 
-import os
-import sys
+from __future__ import annotations
 
-# Ensure immediate unbuffered output in terminal and logs
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True)
-
+import argparse
 import glob
+import json
+import os
+import random
+import sys
 import time
+from pathlib import Path
+
 import numpy as np
-import soundfile as sf
-import librosa
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
-from ml.model import VoiceEmbeddingCNN
-from ml.dataset import VoxCelebDataset
 
-# ----------------- Configuration -----------------
-DATASET_PATH = r"D:\vox1_test_wav\wav"
+from ml.audio_utils import ensure_1d, pad_or_truncate_frames
+from ml.dataset import VoxCelebDataset
+from ml.features import extract_mfcc
+from ml.model import CNN_EMBEDDING_DIM, build_model
+
+# Immediate unbuffered output in terminals / CI logs.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+
+
+# ----------------- Defaults (overridable via CLI / environment) -----------------
+_DEFAULT_DATASET = os.environ.get("VOXCELEB_DATASET_PATH") or os.environ.get(
+    "VOX_DATASET_PATH"
+) or r"D:\vox1_test_wav\wav"
+
+DATASET_PATH = _DEFAULT_DATASET
 if not os.path.exists(DATASET_PATH):
-    # Fallback if unzipped directly without wav subfolder
-    alt_path = r"D:\vox1_test_wav"
-    if os.path.exists(alt_path):
+    # Support archives unzipped directly, without the nested ``wav`` folder.
+    alt_path = os.path.dirname(DATASET_PATH.rstrip("\\/")) or DATASET_PATH
+    if os.path.isdir(alt_path):
         DATASET_PATH = alt_path
 
 max_speakers = 35
@@ -37,151 +53,270 @@ LR = 0.0005
 BATCH_SIZE = 16
 SAMPLE_RATE = 16000
 TARGET_FRAMES = 80
-# -------------------------------------------------
+N_MFCC = 40
+N_FFT = 1024
+HOP_LENGTH = 512
+MAX_DURATION_SECONDS = 2.5
+VAL_FRACTION = 0.15
+SEED = 42
+# -------------------------------------------------------------------------------
 
 
-def load_feature_from_wav(file_path: str, sr: int = 16000, target_frames: int = 80) -> np.ndarray:
+def load_feature_from_wav(
+    file_path: str,
+    sr: int = SAMPLE_RATE,
+    target_frames: int = TARGET_FRAMES,
+    n_fft: int = N_FFT,
+    hop_length: int = HOP_LENGTH,
+) -> np.ndarray:
+    """Read audio and extract a ``(3, 40, target_frames)`` MFCC tensor.
+
+    The first 2.5 seconds are used for a standardized, fast representation.
+    Feature extraction reuses the same code path as inference (deliverable 9).
     """
-    Read audio and extract (3, 40, target_frames) MFCC + delta + delta2 tensor.
-    Reads first 2.5 seconds (40,000 samples) for fast, standardized representation.
-    """
+    stop = int(MAX_DURATION_SECONDS * sr)
     try:
-        data, orig_sr = sf.read(file_path, stop=40000, dtype="float32")
-    except Exception:
-        data, orig_sr = librosa.load(file_path, sr=sr, duration=2.5, mono=True)
+        import soundfile as sf
 
+        data, orig_sr = sf.read(file_path, stop=stop, dtype="float32")
+    except Exception:
+        import librosa
+
+        data, orig_sr = librosa.load(file_path, sr=sr, duration=MAX_DURATION_SECONDS, mono=True)
+
+    data = np.asarray(data)
     if data.ndim > 1:
         data = np.mean(data, axis=1)
+    signal = ensure_1d(data, str(file_path))
 
     if orig_sr != sr:
-        data = librosa.resample(data, orig_sr=orig_sr, target_sr=sr)
+        import librosa
 
-    # Silence/short audio padding
-    if len(data) < 1024:
-        data = np.pad(data, (0, 1024 - len(data)), mode="constant")
+        signal = librosa.resample(signal, orig_sr=orig_sr, target_sr=sr)
+    if signal.size < 1024:
+        signal = np.pad(signal, (0, 1024 - signal.size), mode="constant")
 
-    # Extract MFCCs
-    mfcc = librosa.feature.mfcc(y=data, sr=sr, n_mfcc=40, n_fft=1024, hop_length=512)
-    # CMVN (mean-variance normalization)
-    mfcc = (mfcc - np.mean(mfcc, axis=1, keepdims=True)) / (np.std(mfcc, axis=1, keepdims=True) + 1e-8)
-    d1 = librosa.feature.delta(mfcc, order=1)
-    d2 = librosa.feature.delta(mfcc, order=2)
-
-    feat = np.stack([mfcc, d1, d2], axis=0)  # Shape: (3, 40, T)
-
-    # Pad or slice to target_frames
-    cur_frames = feat.shape[2]
-    if cur_frames < target_frames:
-        feat = np.pad(feat, ((0, 0), (0, 0), (0, target_frames - cur_frames)), mode="constant")
-    else:
-        feat = feat[:, :, :target_frames]
-
-    return feat.astype(np.float32)
+    feat = extract_mfcc(
+        signal,
+        sr=sr,
+        n_mfcc=N_MFCC,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        include_deltas=True,
+    )
+    tensor = np.stack(
+        [feat[:N_MFCC], feat[N_MFCC : 2 * N_MFCC], feat[2 * N_MFCC : 3 * N_MFCC]],
+        axis=0,
+    )
+    return pad_or_truncate_frames(tensor, target_frames, axis=-1).astype(np.float32)
 
 
 class SpeakerClassifier(nn.Module):
-    """Classification model wrapping VoiceEmbeddingCNN backbone with dropout regularization."""
+    """Classification head wrapping the ``VoiceEmbeddingCNN`` backbone."""
 
-    def __init__(self, backbone: VoiceEmbeddingCNN, num_classes: int):
-        super(SpeakerClassifier, self).__init__()
+    def __init__(self, backbone, num_classes: int):
+        super().__init__()
         self.backbone = backbone
         self.drop = nn.Dropout(0.3)
-        self.classifier = nn.Linear(128, num_classes)
+        self.classifier = nn.Linear(CNN_EMBEDDING_DIM, num_classes)
 
     def forward(self, x):
         emb = self.backbone(x)
-        logits = self.classifier(self.drop(emb))
-        return logits, emb
+        return self.classifier(self.drop(emb)), emb
 
 
-def prepare_dataset(dataset_path: str, max_spk: int, max_samples: int):
-    print("=" * 65)
-    print(f" Scanning dataset from: {dataset_path}")
-    print(f" Target configuration: max_speakers={max_spk}, samples_per_speaker={max_samples}")
-    print("=" * 65)
-
-    if not os.path.exists(dataset_path):
+def discover_speakers(dataset_path: str, max_spk: int, max_samples: int) -> dict[str, list[str]]:
+    """Find speaker directories and their wav files."""
+    path = Path(dataset_path)
+    if not path.is_dir():
         raise FileNotFoundError(f"Dataset path not found: {dataset_path}")
 
-    # Discover speaker directories
-    all_subdirs = [
-        d for d in os.listdir(dataset_path)
-        if os.path.isdir(os.path.join(dataset_path, d))
-    ]
-    all_subdirs.sort()
-    selected_speakers = all_subdirs[:max_spk]
-    num_classes = len(selected_speakers)
+    speakers = sorted(d for d in path.iterdir() if d.is_dir())
+    if not speakers:
+        raise ValueError(f"No speaker directories found under {dataset_path}.")
 
-    print(f" Found {len(all_subdirs)} total speakers. Selected first {num_classes} speakers.")
+    chosen: dict[str, list[str]] = {}
+    for speaker_dir in speakers[:max_spk]:
+        files = sorted(glob.glob(str(speaker_dir / "**" / "*.wav"), recursive=True))
+        if files:
+            chosen[speaker_dir.name] = files[:max_samples]
 
-    file_list = []
-    labels_list = []
+    if len(chosen) < 2:
+        raise ValueError(
+            f"Need at least 2 speakers with wav files, found {len(chosen)} in {dataset_path}."
+        )
+    return chosen
 
-    for spk_idx, spk_id in enumerate(selected_speakers):
-        spk_dir = os.path.join(dataset_path, spk_id)
-        wav_files = glob.glob(os.path.join(spk_dir, "**", "*.wav"), recursive=True)
-        wav_files.sort()
-        chosen = wav_files[:max_samples]
-        for f in chosen:
-            file_list.append(f)
-            labels_list.append(spk_idx)
 
-    total_samples = len(file_list)
-    print(f" Total audio files to load: {total_samples}")
-    print(" Pre-extracting MFCC acoustic features into memory...")
+def stratified_split(
+    files_by_speaker: dict[str, list[str]],
+    val_fraction: float = VAL_FRACTION,
+    seed: int = SEED,
+) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+    """Split files per speaker so every speaker appears in training and validation."""
+    rng = random.Random(seed)
+    train_items: list[tuple[str, int]] = []
+    val_items: list[tuple[str, int]] = []
 
+    for label, (speaker, files) in enumerate(sorted(files_by_speaker.items())):
+        ordered = list(files)
+        rng.shuffle(ordered)
+        n_val = max(1, int(round(len(ordered) * val_fraction))) if len(ordered) > 1 else 0
+        for index, file_path in enumerate(ordered):
+            item = (file_path, label)
+            if index < n_val:
+                val_items.append(item)
+            else:
+                train_items.append(item)
+
+    if not train_items or not val_items:
+        raise ValueError("Dataset split produced an empty training or validation set.")
+    return train_items, val_items
+
+
+def prepare_dataset(
+    dataset_path: str,
+    max_spk: int,
+    max_samples: int,
+    target_frames: int = TARGET_FRAMES,
+    seed: int = SEED,
+):
+    """Scan the dataset, pre-extract features and build train/val datasets."""
+    print("=" * 65)
+    print(f" Scanning dataset from: {dataset_path}")
+    print(f" Max speakers: {max_spk} | max samples/speaker: {max_samples}")
+    print("=" * 65)
+
+    files_by_speaker = discover_speakers(dataset_path, max_spk, max_samples)
+    num_classes = len(files_by_speaker)
+    train_items, val_items = stratified_split(files_by_speaker, seed=seed)
+    all_items = train_items + val_items
+
+    total = len(all_items)
+    print(f" Found {len(files_by_speaker)} speakers / {total} wav files.")
+    print(" Pre-extracting MFCC features into memory...")
+
+    features: list[np.ndarray] = []
+    labels: list[int] = []
     t0 = time.time()
-    feature_list = []
-    for idx, fpath in enumerate(file_list):
-        feat = load_feature_from_wav(fpath, sr=SAMPLE_RATE, target_frames=TARGET_FRAMES)
-        feature_list.append(feat)
-        if (idx + 1) % 500 == 0 or (idx + 1) == total_samples:
-            print(f"  Processed {idx + 1}/{total_samples} audio samples ({round(time.time() - t0, 1)}s)")
+    failures = 0
+    for index, (file_path, label) in enumerate(all_items):
+        try:
+            features.append(
+                load_feature_from_wav(file_path, target_frames=target_frames)
+            )
+            labels.append(label)
+        except Exception as exc:
+            failures += 1
+            if failures <= 5:
+                print(f"  Skipping unreadable file {file_path}: {exc}")
+        if (index + 1) % 500 == 0 or (index + 1) == total:
+            elapsed = time.time() - t0
+            print(f"  Processed {index + 1}/{total} files ({elapsed:.1f}s)")
 
-    features_array = np.stack(feature_list, axis=0)  # Shape: (N, 3, 40, target_frames)
-    labels_array = np.array(labels_list, dtype=np.int64)
+    if not features:
+        raise RuntimeError("No usable audio files were found in the dataset.")
 
-    # Shuffle and train/val split (85% train, 15% val)
-    indices = np.arange(total_samples)
-    np.random.seed(42)
-    np.random.shuffle(indices)
+    features_array = np.stack(features, axis=0).astype(np.float32)
+    labels_array = np.asarray(labels, dtype=np.int64)
 
-    split = int(0.85 * total_samples)
-    train_idx, val_idx = indices[:split], indices[split:]
+    # Re-split using only successfully extracted files.
+    train_features: list[np.ndarray] = []
+    train_labels: list[int] = []
+    val_features: list[np.ndarray] = []
+    val_labels: list[int] = []
+    train_set = set(train_items)
+    for feature, label, item in zip(features_array, labels_array, all_items):
+        if item in train_set:
+            train_features.append(feature)
+            train_labels.append(int(label))
+        else:
+            val_features.append(feature)
+            val_labels.append(int(label))
 
-    # Train dataset with noise data augmentation; Val dataset without augmentation
-    train_ds = VoxCelebDataset(features_array[train_idx], labels_array[train_idx], augment=True)
-    val_ds = VoxCelebDataset(features_array[val_idx], labels_array[val_idx], augment=False)
+    train_ds = VoxCelebDataset(train_features, train_labels, augment=True)
+    val_ds = VoxCelebDataset(val_features, val_labels, augment=False)
+    print(
+        f" Feature extraction complete: {len(train_ds)} train samples (augmented), "
+        f"{len(val_ds)} validation samples."
+    )
+    return train_ds, val_ds, num_classes, sorted(files_by_speaker.keys())
 
-    print(f" Feature extraction complete: {len(train_ds)} train samples (augmented), {len(val_ds)} validation samples.\n")
-    return train_ds, val_ds, num_classes
+
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train VoiceEmbeddingCNN on VoxCeleb-style wav files.")
+    parser.add_argument("--dataset-path", default=DATASET_PATH, help="Root folder with one subfolder per speaker.")
+    parser.add_argument("--max-speakers", type=int, default=max_speakers)
+    parser.add_argument("--samples-per-speaker", type=int, default=samples_per_speaker)
+    parser.add_argument("--epochs", type=int, default=EPOCHS)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--lr", type=float, default=LR)
+    parser.add_argument("--target-frames", type=int, default=TARGET_FRAMES)
+    parser.add_argument("--val-fraction", type=float, default=VAL_FRACTION)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument(
+        "--output",
+        default=os.path.join(os.path.dirname(__file__), "model_weights.pth"),
+        help="Where to save the backbone state_dict.",
+    )
+    return parser.parse_args(argv)
 
 
-def main():
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using device: {device}")
+def main(argv=None) -> None:
+    args = parse_args(argv)
 
-    train_ds, val_ds, num_classes = prepare_dataset(DATASET_PATH, max_speakers, samples_per_speaker)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
 
-    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True)
-    val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False)
+    device_name = args.device
+    if device_name == "auto":
+        device_name = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(device_name)
 
-    # Initialize backbone and classifier
-    torch.manual_seed(42)
-    backbone = VoiceEmbeddingCNN(in_channels=3, embedding_dim=128)
+    train_ds, val_ds, num_classes, speakers = prepare_dataset(
+        args.dataset_path,
+        args.max_speakers,
+        args.samples_per_speaker,
+        target_frames=args.target_frames,
+        seed=args.seed,
+    )
+
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=args.num_workers,
+    )
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=args.num_workers,
+    )
+
+    backbone = build_model()
     model = SpeakerClassifier(backbone, num_classes=num_classes).to(device)
-
     criterion = nn.CrossEntropyLoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-4)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
-    best_val_acc = 0.0
-    output_weights_path = os.path.join(os.path.dirname(__file__), "model_weights.pth")
+    best_val_acc = -1.0
+    best_epoch = 0
+    output_path = os.path.abspath(args.output)
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
     print("=" * 65)
-    print(" Starting CNN Speaker Identification Training")
+    print(
+        f" Starting CNN training | speakers={num_classes} | device={device} | "
+        f"params={sum(p.numel() for p in model.parameters()):,}"
+    )
     print("=" * 65)
 
-    for epoch in range(1, EPOCHS + 1):
+    for epoch in range(1, args.epochs + 1):
         epoch_start = time.time()
         model.train()
         running_loss = 0.0
@@ -199,51 +334,70 @@ def main():
             optimizer.step()
 
             running_loss += loss.item() * len(y_batch)
-            preds = torch.argmax(logits, dim=1)
-            correct += (preds == y_batch).sum().item()
+            correct += (torch.argmax(logits, dim=1) == y_batch).sum().item()
             total += len(y_batch)
 
-        train_loss = running_loss / total
-        train_acc = (correct / total) * 100.0
+        train_loss = running_loss / max(total, 1)
+        train_acc = (correct / max(total, 1)) * 100.0
 
-        # Validation
         model.eval()
         val_loss = 0.0
         val_correct = 0
         val_total = 0
-
         with torch.no_grad():
             for x_batch, y_batch in val_loader:
                 x_batch = x_batch.to(device)
                 y_batch = y_batch.to(device)
-
                 logits, _ = model(x_batch)
-                loss = criterion(logits, y_batch)
-
-                val_loss += loss.item() * len(y_batch)
-                preds = torch.argmax(logits, dim=1)
-                val_correct += (preds == y_batch).sum().item()
+                val_loss += criterion(logits, y_batch).item() * len(y_batch)
+                val_correct += (torch.argmax(logits, dim=1) == y_batch).sum().item()
                 val_total += len(y_batch)
 
-        val_loss = val_loss / val_total
-        val_acc = (val_correct / val_total) * 100.0
-        epoch_time = time.time() - epoch_start
-
+        val_loss /= max(val_total, 1)
+        val_acc = (val_correct / max(val_total, 1)) * 100.0
+        elapsed = time.time() - epoch_start
         print(
-            f"Epoch [{epoch:2d}/{EPOCHS}] "
+            f"Epoch [{epoch:2d}/{args.epochs}] "
             f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:5.2f}% | "
             f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:5.2f}% | "
-            f"Time: {epoch_time:.2f}s"
+            f"Time: {elapsed:.2f}s"
         )
 
         if val_acc > best_val_acc:
             best_val_acc = val_acc
-            # Save only the backbone feature extractor weights
-            torch.save(backbone.state_dict(), output_weights_path)
+            best_epoch = epoch
+            torch.save(backbone.state_dict(), output_path)
+
+    metadata = {
+        "model": "VoiceEmbeddingCNN",
+        "embedding_dim": CNN_EMBEDDING_DIM,
+        "num_speakers": num_classes,
+        "speakers": speakers,
+        "best_epoch": best_epoch,
+        "best_val_accuracy": round(best_val_acc, 4),
+        "feature_config": {
+            "n_mfcc": N_MFCC,
+            "n_fft": N_FFT,
+            "hop_length": HOP_LENGTH,
+            "target_frames": args.target_frames,
+            "sample_rate": SAMPLE_RATE,
+        },
+        "training": {
+            "epochs": args.epochs,
+            "batch_size": args.batch_size,
+            "lr": args.lr,
+            "seed": args.seed,
+            "val_fraction": args.val_fraction,
+        },
+    }
+    metadata_path = output_path + ".meta.json"
+    with open(metadata_path, "w", encoding="utf-8") as handle:
+        json.dump(metadata, handle, indent=2)
 
     print("\n" + "=" * 65)
-    print(f" Training Complete! Best Validation Accuracy: {best_val_acc:.2f}%")
-    print(f" Saved backbone weights to: {output_weights_path}")
+    print(f" Training complete | best validation accuracy: {best_val_acc:.2f}%")
+    print(f" Saved backbone weights: {output_path}")
+    print(f" Saved training metadata: {metadata_path}")
     print("=" * 65)
 
 

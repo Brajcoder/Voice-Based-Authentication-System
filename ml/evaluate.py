@@ -141,6 +141,9 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate speaker verification models.")
     parser.add_argument("--model", choices=["all", "cnn", "resemblyzer"], default="all",
                         help="Model to evaluate (default: all for side-by-side comparison)")
+    parser.add_argument("--cnn-variant", choices=["stats", "pure"], default="stats",
+                        help="CNN embedding variant: 'stats' reproduces the published benchmark "
+                             "(120 CNN dims + 8 acoustic stats); 'pure' uses all 128 CNN dims.")
     parser.add_argument("--speakers", type=int, default=MAX_SPEAKERS, help="Number of speakers")
     parser.add_argument("--samples", type=int, default=SAMPLES_PER_SPEAKER, help="Samples per speaker")
     args = parser.parse_args()
@@ -178,7 +181,12 @@ def main():
 
     # 2. Custom CNN Evaluation
     if args.model in ["all", "cnn"]:
-        res_cnn = run_evaluation(extract_embedding_cnn, "VoiceEmbeddingCNN (Trained on VoxCeleb)", file_items)
+        cnn_extractor = lambda path: extract_embedding_cnn(path, variant=args.cnn_variant)
+        res_cnn = run_evaluation(
+            cnn_extractor,
+            f"VoiceEmbeddingCNN ({args.cnn_variant} variant)",
+            file_items,
+        )
         results.append(res_cnn)
 
     # Side-by-Side Comparison Output

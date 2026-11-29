@@ -239,6 +239,26 @@ To retrain the PyTorch CNN on speaker identification using CrossEntropyLoss and 
 python -m ml.train
 ```
 
+> [!NOTE]
+> Training reads a VoxCeleb-style folder (one subdirectory per speaker). The default
+> path is `D:\vox1_test_wav\wav`; override it with the `VOXCELEB_DATASET_PATH`
+> environment variable or `python -m ml.train --dataset-path <folder>`.
+
+### Deliverables 8–12: audio / ML pipeline
+
+| # | Deliverable | Implementation | Verify |
+| :---: | :--- | :--- | :--- |
+| 8 | Audio preprocessing | `ml/audio_utils.py` + `ml/preprocess.py` — resampling, silence trim, WebRTC VAD with energy fallback, segmentation, peak normalization | `python -m unittest discover -s tests` |
+| 9 | MFCC extraction | `ml/features.py` — 40 MFCCs + CMVN + delta/delta-delta as a NumPy array | `python -m unittest discover -s tests` |
+| 10 | CNN model build | `ml/model.py::VoiceEmbeddingCNN` — 3-channel CNN, temporal mean/std pooling, 128-d normalized output | `python -m unittest discover -s tests` |
+| 11 | CNN training | `ml/train.py` — stratified speaker split, augmentation, best-checkpoint saving + `.meta.json` | `python -m ml.train --dataset-path <folder> --epochs 30` |
+| 12 | Embedding generation | `ml/model.py::extract_embedding_cnn` / `extract_embedding` — 128-d CNN or 256-d Resemblyzer embeddings, cosine scoring | `python -m ml.evaluate --cnn-variant pure` |
+
+The published CNN benchmark uses `--cnn-variant stats` (120 CNN dimensions + 8
+acoustic statistics). `--cnn-variant pure` evaluates the full 128-d CNN vector
+requested in deliverable 12. Production verification still defaults to the
+256-d Resemblyzer model, so re-enroll voice profiles before switching models.
+
 ---
 
 ## 📁 Repository Structure
@@ -253,7 +273,8 @@ Voice-Based-Authentication-System/
 ├── voice_auth.db           # SQLite database (auto-generated on first run; ignored by git)
 ├── requirements.txt        # Pinned Python package dependencies
 ├── ml/
-│   ├── preprocess.py       # Resampling, silence trimming, normalization & safe temp files
+│   ├── audio_utils.py      # Frame-level VAD, speech segmentation & tensor padding helpers
+│   ├── preprocess.py       # Resampling, silence trimming, VAD, normalization & safe temp files
 │   ├── features.py         # 40-MFCCs, velocity (delta), acceleration (delta-delta)
 │   ├── model.py            # Resemblyzer VoiceEncoder + PyTorch VoiceEmbeddingCNN
 │   ├── dataset.py          # VoxCeleb dataset loader with noise augmentation
@@ -262,10 +283,13 @@ Voice-Based-Authentication-System/
 ├── static/
 │   ├── recorder.js         # Browser audio recorder, PCM WAV encoder & visualizer
 │   └── style.css           # Modern dark-mode UI stylesheet
-└── templates/
-    ├── index.html          # Dual-mode login page (Password & Voice login)
-    ├── register.html       # User registration page
-    └── dashboard.html      # Biometric enrollment & live verification dashboard
+├── templates/
+│   ├── index.html          # Dual-mode login page (Password & Voice login)
+│   ├── register.html       # User registration page
+│   └── dashboard.html      # Biometric enrollment & live verification dashboard
+└── tests/
+    ├── test_audio_utils.py # Dependency-free NumPy tests for VAD / segmentation
+    └── test_pipeline.py    # End-to-end ML tests (skipped when ML deps are absent)
 ```
 
 ---
