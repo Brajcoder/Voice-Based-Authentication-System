@@ -13,16 +13,15 @@ from voice import voice_bp
 
 def create_app(test_config=None) -> Flask:
     """Application factory for Voice Authentication System."""
-    secret_key = None
-    if test_config and "SECRET_KEY" in test_config:
-        secret_key = test_config["SECRET_KEY"]
-    else:
-        secret_key = os.environ.get("SECRET_KEY")
-
+    secret_key = (
+        test_config.get("SECRET_KEY")
+        if test_config and "SECRET_KEY" in test_config
+        else os.environ.get("SECRET_KEY")
+    )
     if not secret_key:
         raise RuntimeError(
-            "SECRET_KEY environment variable is not set. "
-            "Please set the SECRET_KEY environment variable before running the application."
+            "SECRET_KEY is required. Set a unique, random value in the environment "
+            "before starting the application."
         )
 
     app = Flask(__name__, instance_relative_config=True)
@@ -70,14 +69,9 @@ def create_app(test_config=None) -> Flask:
     return app
 
 
-try:
-    app = create_app()
-except RuntimeError:
-    app = None
+app = create_app()
 
 if __name__ == "__main__":
-    if app is None:
-        app = create_app()
     print("=" * 60)
     print(" Starting Voice-Based Authentication System")
     print(" Server running on http://127.0.0.1:5000")
