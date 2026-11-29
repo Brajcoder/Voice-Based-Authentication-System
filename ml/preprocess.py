@@ -1,9 +1,7 @@
 """
 Audio preprocessing and cleaning module for Voice-Based Authentication.
-
-Implements deliverable 8: loading / mono conversion / resampling, silence
-trimming, voice-activity segmentation (WebRTC VAD with an energy fallback),
-noise-floor aware gating, peak normalization and quality validation.
+Handles audio loading, mono conversion, resampling, silence removal,
+amplitude normalization, and signal validation.
 """
 
 import io
@@ -14,8 +12,6 @@ import threading
 import numpy as np
 import soundfile as sf
 import librosa
-
-from ml.audio_utils import ensure_1d, segment_speech
 
 # Track active temporary files for emergency cleanup on process exit
 _ACTIVE_TEMP_FILES: set[str] = set()
@@ -156,84 +152,39 @@ def clean_audio(
     sr: int = 16000,
     top_db: float = 25.0,
     min_duration: float = 0.5,
-    use_vad: bool = True,
-    vad_method: str = "auto",
-    max_duration: float | None = None,
 ) -> np.ndarray:
     """
-    Apply silence trimming, speech segmentation, normalization and validation.
+    Apply silence trimming, normalization, and quality validation.
 
     Args:
         signal: 1D numpy array of audio samples.
         sr: Sample rate (default: 16000).
-        top_db: Decibels below peak to consider silence during initial trim.
-        min_duration: Minimum duration in seconds of clean speech required.
-        use_vad: Enable frame-level voice activity detection / segmentation.
-        vad_method: ``"auto"`` (WebRTC VAD with energy fallback), ``"webrtc"``
-            or ``"energy"``.
-        max_duration: Optional upper bound in seconds (long recordings are cut).
+        top_db: Decibels below peak to consider silence.
+        min_duration: Minimum duration in seconds of clean audio required.
 
     Returns:
-        Cleaned, normalized 1D float32 numpy array.
+        Cleaned 1D numpy array.
     """
-    samples = ensure_1d(signal, "audio signal")
+    # Remove silence
+    trimmed = remove_silence(signal, top_db=top_db)
 
-    # 1. Coarse energy-based trim of leading/trailing silence.
-    trimmed = remove_silence(samples, top_db=top_db)
-
-    # 2. Frame-level VAD segmentation removes interior silence and noise-only
-    #    frames. WebRTC VAD is used when available; energy VAD is the fallback.
-    if use_vad:
-        voiced, _segments = segment_speech(trimmed, sr=sr, method=vad_method)
-        if voiced.size == 0:
-            raise ValueError(
-                "No speech detected in the recording. Please speak clearly and "
-                "move closer to the microphone."
-            )
-        trimmed = voiced
-
-    # 3. Duration / quality validation.
+    # Check minimum duration
     duration = len(trimmed) / sr
     if duration < min_duration:
         raise ValueError(
-            f"Voice recording too short ({duration:.2f}s). Please speak clearly "
-            f"for at least {min_duration} seconds."
+            f"Voice recording too short ({duration:.2f}s). Please speak clearly for at least {min_duration} seconds."
         )
-    if max_duration is not None and duration > max_duration:
-        trimmed = trimmed[: int(max_duration * sr)]
 
-    # 4. Peak normalization and final finite-value guard.
+    # Normalize amplitude
     normalized = normalize_amplitude(trimmed)
-    if not np.all(np.isfinite(normalized)):
-        raise ValueError("Processed audio contains invalid sample values.")
-
     return normalized.astype(np.float32)
 
 
-def preprocess_audio(
-    audio_source,
-    target_sr: int = 16000,
-    use_vad: bool = True,
-    vad_method: str = "auto",
-) -> tuple[np.ndarray, int]:
+def preprocess_audio(audio_source, target_sr: int = 16000) -> tuple[np.ndarray, int]:
     """
-    Load and clean an audio sample (deliverable 8).
-
-    Args:
-        audio_source: bytes, file-like object, file path or FileStorage.
-        target_sr: Target mono sample rate (default 16000 Hz).
-        use_vad: Enable speech segmentation.
-        vad_method: ``"auto"``, ``"webrtc"`` or ``"energy"``.
-
-    Returns:
-        tuple (cleaned_signal, sample_rate).
+    High-level entry point to load and clean an audio sample.
     """
     raw_signal, sr = load_audio(audio_source, target_sr=target_sr)
-    cleaned_signal = clean_audio(
-        raw_signal,
-        sr=sr,
-        use_vad=use_vad,
-        vad_method=vad_method,
-    )
+    cleaned_signal = clean_audio(raw_signal, sr=sr)
     return cleaned_signal, sr
 
