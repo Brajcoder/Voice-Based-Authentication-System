@@ -5,6 +5,7 @@ and speaker verification thresholds.
 """
 
 from flask import Blueprint, request, jsonify, session
+import numpy as np
 from database import (
     get_user_by_id,
     get_user_by_username,
@@ -28,23 +29,64 @@ from ml.model import (
 
 voice_bp = Blueprint("voice", __name__, url_prefix="/voice")
 
-# Voice matching threshold for cosine similarity with Resemblyzer d-vectors
+# Cosine-similarity operating point for Resemblyzer d-vectors.
 SIMILARITY_THRESHOLD = 0.6993
+# Enrollment keeps at most this many templates per user (FIFO ring buffer).
+MAX_VOICE_SAMPLES = 3
+# Failure count used in the verification response message.
+MAX_VOICE_FAILURES = 5
+
+
+def _error(message: str, status_code: int):
+    """Standard JSON error response for the voice endpoints."""
+    return jsonify({"success": False, "error": message}), status_code
+
 
 def _get_audio_from_request():
-    """Extract audio data from either multipart form upload or raw body."""
+    """Read WAV bytes from the multipart `audio` field or the raw request body."""
     if "audio" in request.files:
         audio_file = request.files["audio"]
-        if audio_file.filename == "":
+        if not audio_file or audio_file.filename == "":
             raise ValueError("No audio file selected.")
-        return audio_file.read()
-
-    # Raw audio bytes in request body
-    data = request.get_data()
-    if data and len(data) > 0:
+        data = audio_file.read()
+        if not data:
+            raise ValueError("Uploaded audio file is empty.")
         return data
 
-    raise ValueError("No audio payload received in request.")
+    data = request.get_data()
+    if not data:
+        raise ValueError("No audio payload received in request.")
+    return data
+
+
+def _load_stored_embeddings(user) -> list:
+    """
+    Collect every usable enrollment template for a user (deliverables 13/15).
+
+    The multi-sample list column is preferred. The legacy single-embedding
+    column is used as a fallback so accounts enrolled before multi-sample
+    support keep working.
+    """
+    embeddings = []
+    if user is None:
+        return embeddings
+
+    try:
+        raw_list = user["voice_embeddings_list"] if "voice_embeddings_list" in user.keys() else None
+        if raw_list:
+            embeddings = bytes_to_embeddings_list(raw_list)
+    except Exception:
+        embeddings = []
+
+    if not embeddings:
+        try:
+            raw_single = user["voice_embedding"] if "voice_embedding" in user.keys() else None
+            if raw_single:
+                embeddings = [bytes_to_embedding(raw_single)]
+        except Exception:
+            embeddings = []
+
+    return [np.asarray(e, dtype=np.float32) for e in embeddings if np.asarray(e).size > 0]
 
 
 @voice_bp.route("/enroll", methods=["POST"])
@@ -52,204 +94,148 @@ def _get_audio_from_request():
 @login_required
 def enroll():
     """
-    Enroll the logged-in user's voice signature.
-    Stores up to 3 voice embeddings per user.
-    If fewer than 3 samples exist, appends the new embedding to the list.
-    If 3 already exist, replaces the oldest (FIFO).
-    Maintains backward compatibility with the single voice_embedding column.
+    POST /voice/enroll (deliverable 13).
+
+    Receive the browser's WAV upload, preprocess it, extract a normalized
+    speaker embedding and persist it. Up to three samples are kept per user;
+    a fourth sample replaces the oldest one (FIFO). A copy of the newest
+    embedding is also written to the legacy single-embedding column.
     """
     user_id = session.get("user_id")
     user = get_user_by_id(user_id)
     if not user:
-        return jsonify({"success": False, "error": "User not found."}), 404
+        return _error("User not found.", 404)
 
     try:
         audio_data = _get_audio_from_request()
 
-        # Preprocess and clean audio
+        # Clean audio and turn it into a fixed-length speaker vector.
         cleaned_signal, sr = preprocess_audio(audio_data)
+        new_embedding = np.asarray(extract_embedding(cleaned_signal, sr=sr), dtype=np.float32)
+        if new_embedding.size == 0:
+            raise ValueError("Could not extract a voice embedding from the recording.")
 
-        # Extract normalized embedding
-        new_embedding = extract_embedding(cleaned_signal, sr=sr)
+        # Append the new template and keep the ring buffer within its limit.
+        templates = _load_stored_embeddings(user)
+        templates.append(new_embedding)
+        templates = templates[-MAX_VOICE_SAMPLES:]
 
-        # Retrieve existing embeddings from list column
-        existing_embeddings = []
-        if "voice_embeddings_list" in user.keys() and user["voice_embeddings_list"]:
-            existing_embeddings = bytes_to_embeddings_list(user["voice_embeddings_list"])
-
-        # Backward compatibility: fall back to single voice_embedding if list is empty
-        if not existing_embeddings and "voice_embedding" in user.keys() and user["voice_embedding"]:
-            try:
-                single_emb = bytes_to_embedding(user["voice_embedding"])
-                existing_embeddings = [single_emb]
-            except Exception:
-                existing_embeddings = []
-
-        # If fewer than 3 samples exist append, if 3 already exist replace oldest
-        if len(existing_embeddings) < 3:
-            existing_embeddings.append(new_embedding)
-        else:
-            existing_embeddings.pop(0)
-            existing_embeddings.append(new_embedding)
-
-        # Serialize list of numpy arrays for voice_embeddings_list column
-        list_bytes = embeddings_list_to_bytes(existing_embeddings)
-        # Also serialize latest single embedding for backward compatibility with voice_embedding column
+        list_bytes = embeddings_list_to_bytes(templates)
         single_bytes = embedding_to_bytes(new_embedding)
-
-        # Save to database
-        success = save_voice_embedding(
+        if not save_voice_embedding(
             user_id,
             embedding_bytes=single_bytes,
             embeddings_list_bytes=list_bytes,
-        )
+        ):
+            return _error("Database update failed.", 500)
 
-        if not success:
-            return jsonify({"success": False, "error": "Database update failed."}), 500
-
-        count = len(existing_embeddings)
+        count = len(templates)
         return jsonify({
             "success": True,
-            "message": f"Voice signature sample {count}/3 successfully enrolled!",
+            "message": f"Voice signature sample {count}/{MAX_VOICE_SAMPLES} successfully enrolled!",
             "is_enrolled": 1,
             "samples_count": count,
         })
 
-    except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"success": False, "error": f"Voice processing error: {str(e)}"}), 500
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    except Exception as exc:
+        return _error(f"Voice processing error: {exc}", 500)
 
 
 @voice_bp.route("/verify", methods=["POST"])
 @limiter.limit("5 per minute")
 def verify():
     """
-    Verify voice audio against stored enrollment.
-    Supports two modes:
-    1. Authenticated user testing voice match from dashboard.
-    2. Unauthenticated user logging in via voice ("Login with Voice") with username.
+    POST /voice/verify (deliverable 15).
+
+    Two modes are supported: an authenticated user testing their voice from
+    the dashboard, and an anonymous visitor logging in with a username plus
+    a voice sample. Both end in the same JSON pass/fail response.
     """
     username = request.form.get("username", "").strip()
-    is_login_attempt = False
+    login_attempt = False
 
     if "user_id" in session:
-        # Dashboard test mode
         user = get_user_by_id(session["user_id"])
     elif username:
-        # Voice login mode
         user = get_user_by_username(username)
-        is_login_attempt = True
+        login_attempt = True
     else:
-        return jsonify({
-            "success": False,
-            "error": "Please provide a username or log in first.",
-        }), 400
+        return _error("Please provide a username or log in first.", 400)
 
     if not user:
-        return jsonify({
-            "success": False,
-            "error": "User not found.",
-        }), 404
+        return _error("User not found.", 404)
 
-    # Before processing audio check if the user is locked
-    lock_status = is_voice_locked(user["id"])
-    if lock_status:
-        mins = lock_status.remaining_minutes
-        minute_str = f"{mins} minute{'s' if mins != 1 else ''}"
+    # Refuse locked accounts before doing any expensive audio processing.
+    lock = is_voice_locked(user["id"])
+    if lock:
+        minutes = lock.remaining_minutes
         return jsonify({
             "success": False,
-            "error": f"Voice login is locked due to too many failed attempts. Try again in {minute_str}.",
+            "error": (
+                "Voice login is locked due to too many failed attempts. "
+                f"Try again in {minutes} minute{'s' if minutes != 1 else ''}."
+            ),
             "locked": True,
-            "remaining_minutes": mins,
+            "remaining_minutes": minutes,
         }), 403
 
-    has_embeddings = bool(
-        ("voice_embeddings_list" in user.keys() and user["voice_embeddings_list"])
-        or ("voice_embedding" in user.keys() and user["voice_embedding"])
-    )
-    if not user["is_enrolled"] or not has_embeddings:
-        return jsonify({
-            "success": False,
-            "error": "No voice signature enrolled for this user. Please enroll first.",
-        }), 400
+    templates = _load_stored_embeddings(user)
+    if not user["is_enrolled"] or not templates:
+        return _error("No voice signature enrolled for this user. Please enroll first.", 400)
 
     try:
         audio_data = _get_audio_from_request()
-
-        # Preprocess incoming test audio
         cleaned_signal, sr = preprocess_audio(audio_data)
+        live_embedding = extract_embedding(cleaned_signal, sr=sr)
 
-        # Extract embedding from test audio
-        test_embedding = extract_embedding(cleaned_signal, sr=sr)
+        # Score the live sample against every enrolled template (deliverable 14).
+        score = compute_similarity(templates, live_embedding)
+        percentage = max(0.0, min(100.0, (float(score) + 1.0) / 2.0 * 100.0))
+        matched = bool(score >= SIMILARITY_THRESHOLD)
 
-        # Retrieve enrolled reference embeddings
-        stored_embeddings = []
-        if "voice_embeddings_list" in user.keys() and user["voice_embeddings_list"]:
-            stored_embeddings = bytes_to_embeddings_list(user["voice_embeddings_list"])
-
-        # Backward compatibility with existing single voice_embedding BLOB column
-        if not stored_embeddings and "voice_embedding" in user.keys() and user["voice_embedding"]:
-            try:
-                stored_embeddings = [bytes_to_embedding(user["voice_embedding"])]
-            except Exception:
-                stored_embeddings = []
-
-        if not stored_embeddings:
-            return jsonify({
-                "success": False,
-                "error": "No valid voice embeddings found for user. Please enroll first.",
-            }), 400
-
-        # During verification in compute_similarity, compare the test embedding
-        # against all stored embeddings and use the maximum cosine similarity score as the final score.
-        score = compute_similarity(stored_embeddings, test_embedding)
-
-        # Map score [-1, 1] to human-friendly percentage [0, 100]
-        # For speech similarity, score >= 0.72 indicates high confidence match
-        percentage = max(0.0, min(100.0, float((score + 1.0) / 2.0 * 100)))
-
-        is_match = bool(score >= SIMILARITY_THRESHOLD)
-
-        if is_match:
-            # On a successful match reset the counter
+        if matched:
             reset_voice_fail(user["id"])
-            if is_login_attempt:
+            if login_attempt:
                 session.clear()
                 session["user_id"] = user["id"]
                 session["username"] = user["username"]
-            msg = "Voice verified successfully! Match confirmed."
-            is_locked = False
-            remaining_mins = 0
+            message = "Voice verified successfully! Match confirmed."
+            locked, remaining = False, 0
         else:
-            # On a failed match increment the counter
             fail_result = increment_voice_fail(user["id"])
-            is_locked = fail_result.locked
-            remaining_mins = fail_result.remaining_minutes
-            if is_locked:
-                minute_str = f"{remaining_mins} minute{'s' if remaining_mins != 1 else ''}"
-                msg = f"Voice verification failed. Maximum attempts exceeded. Voice login is locked for {minute_str}."
+            locked = bool(fail_result.locked)
+            remaining = int(fail_result.remaining_minutes)
+            if locked:
+                message = (
+                    "Voice verification failed. Maximum attempts exceeded. "
+                    f"Voice login is locked for {remaining} minute{'s' if remaining != 1 else ''}."
+                )
             else:
-                attempts_left = max(0, 5 - fail_result.count)
-                msg = f"Voice verification failed. Speaker does not match enrolled profile. ({attempts_left} attempt{'s' if attempts_left != 1 else ''} remaining before lock)"
+                attempts_left = max(0, MAX_VOICE_FAILURES - int(fail_result.count))
+                message = (
+                    "Voice verification failed. Speaker does not match enrolled profile. "
+                    f"({attempts_left} attempt{'s' if attempts_left != 1 else ''} remaining before lock)"
+                )
 
         return jsonify({
             "success": True,
-            "matched": is_match,
+            "matched": matched,
             "score": round(float(score), 4),
             "percentage": round(percentage, 1),
             "threshold": SIMILARITY_THRESHOLD,
-            "message": msg,
-            "locked": is_locked,
-            "remaining_minutes": remaining_mins,
-            "logged_in": is_login_attempt and is_match,
-            "redirect_url": "/dashboard" if (is_login_attempt and is_match) else None,
+            "message": message,
+            "locked": locked,
+            "remaining_minutes": remaining,
+            "logged_in": bool(login_attempt and matched),
+            "redirect_url": "/dashboard" if (login_attempt and matched) else None,
         })
 
-    except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"success": False, "error": f"Verification error: {str(e)}"}), 500
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    except Exception as exc:
+        return _error(f"Verification error: {exc}", 500)
 
 
 @voice_bp.route("/reset", methods=["POST"])

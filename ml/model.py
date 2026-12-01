@@ -188,59 +188,74 @@ def extract_embedding(audio_input, sr: int = 16000) -> np.ndarray:
     return embedding
 
 
-def _single_cosine_similarity(e1: np.ndarray, e2: np.ndarray) -> float:
-    """Compute cosine similarity between two single 1D vectors."""
-    v1 = np.asarray(e1, dtype=np.float32).flatten()
-    v2 = np.asarray(e2, dtype=np.float32).flatten()
+def _single_cosine_similarity(e1, e2) -> float:
+    """
+    Cosine similarity of two flat embedding vectors (deliverable 14).
 
-    norm1 = np.linalg.norm(v1)
-    norm2 = np.linalg.norm(v2)
+    Returns 0.0 for empty, incompatible or zero-length vectors so that a
+    corrupted template can never produce a false accept.
+    """
+    v1 = np.asarray(e1, dtype=np.float64).ravel()
+    v2 = np.asarray(e2, dtype=np.float64).ravel()
 
+    if v1.size == 0 or v2.size == 0 or v1.size != v2.size:
+        return 0.0
+
+    norm1 = float(np.linalg.norm(v1))
+    norm2 = float(np.linalg.norm(v2))
     if norm1 < 1e-6 or norm2 < 1e-6:
         return 0.0
 
-    dot_product = float(np.dot(v1, v2) / (norm1 * norm2))
-    return max(-1.0, min(1.0, dot_product))
+    score = float(np.dot(v1, v2) / (norm1 * norm2))
+    return float(np.clip(score, -1.0, 1.0))
+
+
+def _is_embedding_collection(value) -> bool:
+    """True for a list/tuple of vectors or a 2-D numpy array of vectors."""
+    return isinstance(value, (list, tuple)) or (
+        isinstance(value, np.ndarray) and value.ndim == 2
+    )
+
+
+def _as_vector_list(value) -> list:
+    """Normalize a vector collection to a plain list of vectors."""
+    if isinstance(value, np.ndarray) and value.ndim == 2:
+        return [value[i] for i in range(value.shape[0])]
+    return list(value)
 
 
 def compute_similarity(embedding1, embedding2) -> float:
     """
-    Compute cosine similarity between voice embeddings.
-    If either embedding1 or embedding2 is a list/collection of stored embeddings,
-    compares the test embedding against all stored embeddings and returns the
-    maximum cosine similarity score as the final score.
-    Returns float in range [-1.0, 1.0].
+    Cosine similarity scoring (deliverable 14).
+
+    Both arguments may be a single 1-D embedding or a collection of
+    embeddings (the up-to-3 templates created during enrollment). The maximum
+    score over every pair is returned, which lets a speaker match any one of
+    their stored samples. The result is always a float in [-1.0, 1.0].
     """
-    is_list1 = isinstance(embedding1, (list, tuple)) or (
-        isinstance(embedding1, np.ndarray) and embedding1.ndim == 2
+    if not _is_embedding_collection(embedding1) and not _is_embedding_collection(embedding2):
+        return _single_cosine_similarity(embedding1, embedding2)
+
+    left = _as_vector_list(embedding1) if _is_embedding_collection(embedding1) else [embedding1]
+    right = _as_vector_list(embedding2) if _is_embedding_collection(embedding2) else [embedding2]
+
+    if not left or not right:
+        return 0.0
+
+    # Score all pairs in one vectorized operation (L2-normalized rows).
+    matrix_a = np.vstack([np.asarray(v, dtype=np.float64).ravel() for v in left])
+    matrix_b = np.vstack([np.asarray(v, dtype=np.float64).ravel() for v in right])
+    if matrix_a.shape[1] != matrix_b.shape[1]:
+        return 0.0
+
+    norms = np.maximum(
+        np.linalg.norm(matrix_a, axis=1, keepdims=True)
+        @ np.linalg.norm(matrix_b, axis=1, keepdims=True).T,
+        1e-12,
     )
-    is_list2 = isinstance(embedding2, (list, tuple)) or (
-        isinstance(embedding2, np.ndarray) and embedding2.ndim == 2
-    )
-
-    if is_list1 and not is_list2:
-        if len(embedding1) == 0:
-            return 0.0
-        scores = [_single_cosine_similarity(emb, embedding2) for emb in embedding1]
-        return max(scores)
-
-    if is_list2 and not is_list1:
-        if len(embedding2) == 0:
-            return 0.0
-        scores = [_single_cosine_similarity(embedding1, emb) for emb in embedding2]
-        return max(scores)
-
-    if is_list1 and is_list2:
-        if len(embedding1) == 0 or len(embedding2) == 0:
-            return 0.0
-        scores = [
-            _single_cosine_similarity(e1, e2)
-            for e1 in embedding1
-            for e2 in embedding2
-        ]
-        return max(scores)
-
-    return _single_cosine_similarity(embedding1, embedding2)
+    scores = (matrix_a @ matrix_b.T) / norms
+    scores = np.nan_to_num(scores, nan=0.0, posinf=0.0, neginf=0.0)
+    return float(np.clip(float(scores.max()), -1.0, 1.0))
 
 
 def embedding_to_bytes(embedding: np.ndarray) -> bytes:

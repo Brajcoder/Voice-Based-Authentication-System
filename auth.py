@@ -131,13 +131,33 @@ def logout():
     return redirect(url_for("auth.login"))
 
 
+def _current_user():
+    """
+    Return the row for the user held in the session.
+
+    A stale session (for example, after the account was removed) is cleared
+    here so that protected routes never render a dashboard for an unknown
+    user.
+    """
+    user = get_user_by_id(session.get("user_id"))
+    if user is None:
+        session.clear()
+        return None
+    return user
+
+
 @auth_bp.route("/dashboard")
 @login_required
 def dashboard():
-    """Protected user dashboard displaying voice enrollment status."""
-    user = get_user_by_id(session["user_id"])
+    """
+    Protected dashboard page (deliverable 6).
+
+    `login_required` blocks anonymous visitors; this view then makes sure the
+    session still points at a real user before rendering the dashboard UI.
+    """
+    user = _current_user()
     if user is None:
-        session.clear()
+        flash("Your session is no longer valid. Please log in again.", "warning")
         return redirect(url_for("auth.login"))
 
     return render_template("dashboard.html", user=user)
