@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CNN vs ECAPA-TDNN Comparison - Voice-Based Authentication</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="dashboard-container wide">
+    <!-- Header / Navbar -->
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 18px; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
+      <div>
+        <h2 style="font-size: 21px; font-weight: 700;">Custom CNN vs Pretrained ECAPA-TDNN</h2>
+        <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
+          Benchmarking custom PyTorch VoiceEmbeddingCNN against SpeechBrain pretrained ECAPA-TDNN on identical speaker trials
+        </p>
+      </div>
+      <div class="nav-pills">
+        <a href="{{ url_for('auth.dashboard') }}" class="nav-link">Dashboard</a>
+        <a href="{{ url_for('evaluation.evaluation_dashboard') }}" class="nav-link">EER Evaluation</a>
+        <a href="{{ url_for('evaluation.comparison_dashboard') }}" class="nav-link active">CNN vs ECAPA-TDNN</a>
+        <a href="{{ url_for('auth.logout') }}" class="btn btn-secondary" style="width: auto; padding: 8px 14px; font-size: 13px;">Log Out</a>
+      </div>
+    </div>
+
+    <div id="comp-alert" class="alert" style="display: none;"></div>
+
+    <!-- Model Status Cards -->
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+        <h3 class="card-title" style="margin-bottom: 0;">Model Readiness &amp; Runtime Status</h3>
+        <button type="button" id="btn-run-comp" class="btn btn-primary" style="width: auto; padding: 9px 16px; font-size: 13px;" onclick="runComparisonBenchmark()">
+          <span id="comp-spinner" class="spinner" style="display: none;"></span>
+          <span id="comp-btn-text">Re-run Comparison Benchmark</span>
+        </button>
+      </div>
+      <div class="dashboard-grid" style="margin-top: 8px;">
+        <div class="metric-card">
+          <div class="metric-label">Custom Model</div>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            <strong style="font-size: 15px;">{{ models_status['cnn']['name'] }}</strong>
+            {% if models_status['cnn']['loaded'] and models_status['cnn']['trained'] %}
+              <span class="status-badge enrolled">Loaded &amp; Trained</span>
+            {% else %}
+              <span class="status-badge not-enrolled">Weights Missing / Error</span>
+            {% endif %}
+          </div>
+          <div class="metric-sub" style="margin-top: 8px;">
+            Embedding: {{ models_status['cnn']['embedding_dim'] }}-D | Features: 40 MFCC + Delta + Delta2
+            {% if models_status['cnn']['error'] %}
+              <br /><span style="color: #f87171;">{{ models_status['cnn']['error'] }}</span>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-label">Pretrained Model</div>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            <strong style="font-size: 15px;">{{ models_status['ecapa_tdnn']['name'] }}</strong>
+            {% if models_status['ecapa_tdnn']['loaded'] %}
+              <span class="status-badge enrolled">Loaded &amp; Cached</span>
+            {% else %}
+              <span class="status-badge not-enrolled">Unavailable</span>
+            {% endif %}
+          </div>
+          <div class="metric-sub" style="margin-top: 8px;">
+            Embedding: {{ models_status['ecapa_tdnn']['embedding_dim'] }}-D | Source: speechbrain/spkrec-ecapa-voxceleb
+            {% if models_status['ecapa_tdnn']['error'] %}
+              <br /><span style="color: #f87171;">{{ models_status['ecapa_tdnn']['error'] }}</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {% if comparison %}
+      {% set cnn = comparison['cnn'] %}
+      {% set ecapa = comparison['ecapa_tdnn'] %}
+      {% set p = comparison['protocol'] %}
+
+      <!-- Final Comparison Summary -->
+      <div class="alert alert-info" style="margin-bottom: 20px;">
+        <div>
+          <strong>Comparison Summary ({{ p['dataset_label'] }} · {{ p['total_trials'] }} Trials):</strong>
+          <br />{{ comparison['summary'] }}
+        </div>
+      </div>
+
+      <!-- Performance Comparison Cards -->
+      <div class="dashboard-grid" style="margin-bottom: 20px; margin-top: 0;">
+        <div class="card">
+          <h3 class="card-title">VoiceEmbeddingCNN (Custom PyTorch)</h3>
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">EER</div>
+              <div class="metric-value" style="color: #818cf8;">{{ cnn['eer_percent'] }}%</div>
+              <div class="metric-sub">Threshold: {{ cnn['eer_threshold'] }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Accuracy</div>
+              <div class="metric-value">{{ cnn['accuracy'] }}%</div>
+              <div class="metric-sub">AUC-ROC: {{ cnn['auc_roc'] }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Precision / Recall</div>
+              <div class="metric-value" style="font-size: 18px;">{{ cnn['precision'] }}% / {{ cnn['recall'] }}%</div>
+              <div class="metric-sub">F1: {{ cnn['f1_score'] }}%</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Inference Time</div>
+              <div class="metric-value" style="font-size: 20px;">{{ cnn['ms_per_sample'] }} ms</div>
+              <div class="metric-sub">{{ cnn['total_extract_time_sec'] }}s total</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">ECAPA-TDNN (SpeechBrain Pretrained)</h3>
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">EER</div>
+              <div class="metric-value" style="color: #34d399;">{{ ecapa['eer_percent'] }}%</div>
+              <div class="metric-sub">Threshold: {{ ecapa['eer_threshold'] }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Accuracy</div>
+              <div class="metric-value">{{ ecapa['accuracy'] }}%</div>
+              <div class="metric-sub">AUC-ROC: {{ ecapa['auc_roc'] }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Precision / Recall</div>
+              <div class="metric-value" style="font-size: 18px;">{{ ecapa['precision'] }}% / {{ ecapa['recall'] }}%</div>
+              <div class="metric-sub">F1: {{ ecapa['f1_score'] }}%</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Inference Time</div>
+              <div class="metric-value" style="font-size: 20px;">{{ ecapa['ms_per_sample'] }} ms</div>
+              <div class="metric-sub">{{ ecapa['total_extract_time_sec'] }}s total</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Side-by-Side Table -->
+      <div class="card" style="margin-bottom: 20px;">
+        <h3 class="card-title">Side-by-Side Metric Table</h3>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>Custom VoiceEmbeddingCNN</th>
+              <th>Pretrained ECAPA-TDNN</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Equal Error Rate (EER)</td><td>{{ cnn['eer_percent'] }}%</td><td>{{ ecapa['eer_percent'] }}%</td></tr>
+            <tr><td>Optimal EER Threshold</td><td>{{ cnn['eer_threshold'] }}</td><td>{{ ecapa['eer_threshold'] }}</td></tr>
+            <tr><td>Accuracy (@ EER Threshold)</td><td>{{ cnn['accuracy'] }}%</td><td>{{ ecapa['accuracy'] }}%</td></tr>
+            <tr><td>Precision</td><td>{{ cnn['precision'] }}%</td><td>{{ ecapa['precision'] }}%</td></tr>
+            <tr><td>Recall</td><td>{{ cnn['recall'] }}%</td><td>{{ ecapa['recall'] }}%</td></tr>
+            <tr><td>F1-Score</td><td>{{ cnn['f1_score'] }}%</td><td>{{ ecapa['f1_score'] }}%</td></tr>
+            <tr><td>FAR / FRR (@ EER Threshold)</td><td>{{ cnn['far_percent'] }}% / {{ cnn['frr_percent'] }}%</td><td>{{ ecapa['far_percent'] }}% / {{ ecapa['frr_percent'] }}%</td></tr>
+            <tr><td>AUC-ROC</td><td>{{ cnn['auc_roc'] }}</td><td>{{ ecapa['auc_roc'] }}</td></tr>
+            <tr><td>Mean Genuine / Impostor Score</td><td>{{ cnn['mean_genuine'] }} / {{ cnn['mean_impostor'] }}</td><td>{{ ecapa['mean_genuine'] }} / {{ ecapa['mean_impostor'] }}</td></tr>
+            <tr><td>Separation Margin</td><td>{{ cnn['separation_margin'] }}</td><td>{{ ecapa['separation_margin'] }}</td></tr>
+            <tr><td>Inference Time (per utterance)</td><td>{{ cnn['ms_per_sample'] }} ms</td><td>{{ ecapa['ms_per_sample'] }} ms</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Comparison Graphs -->
+      <div class="card">
+        <h3 class="card-title">Comparison Charts</h3>
+        <div class="charts-grid">
+          <div class="chart-card">
+            <h4>EER Comparison (Lower is Better)</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=comparison['plots']['comparison_eer']) }}" alt="EER Comparison" />
+          </div>
+          <div class="chart-card">
+            <h4>FAR / FRR &amp; Classification Metrics</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=comparison['plots']['comparison_far_frr']) }}" alt="FAR FRR Comparison" />
+          </div>
+          <div class="chart-card">
+            <h4>Inference Latency Comparison</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=comparison['plots']['comparison_inference_time']) }}" alt="Inference Time Comparison" />
+          </div>
+          <div class="chart-card">
+            <h4>ROC Curve Overlay</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=comparison['plots']['comparison_roc']) }}" alt="ROC Curve Comparison" />
+          </div>
+        </div>
+      </div>
+    {% else %}
+      <div class="alert alert-warning">
+        <span>No comparison results found yet. Click "Re-run Comparison Benchmark" or run <code>python -m ml.evaluate</code>.</span>
+      </div>
+    {% endif %}
+  </div>
+
+  <script>
+    async function runComparisonBenchmark() {
+      const btn = document.getElementById('btn-run-comp');
+      const spinner = document.getElementById('comp-spinner');
+      const label = document.getElementById('comp-btn-text');
+      const alertBox = document.getElementById('comp-alert');
+
+      btn.disabled = true;
+      spinner.style.display = 'inline-block';
+      label.textContent = 'Running Benchmark...';
+      alertBox.style.display = 'none';
+
+      try {
+        const resp = await fetch('/api/evaluate/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ primary: 'ecapa' }),
+        });
+        const data = await resp.json();
+        if (data.success) {
+          window.location.reload();
+        } else {
+          alertBox.className = 'alert alert-danger';
+          alertBox.textContent = data.error || 'Benchmark failed.';
+          alertBox.style.display = 'flex';
+        }
+      } catch (err) {
+        alertBox.className = 'alert alert-danger';
+        alertBox.textContent = 'Request failed: ' + err.message;
+        alertBox.style.display = 'flex';
+      } finally {
+        btn.disabled = false;
+        spinner.style.display = 'none';
+        label.textContent = 'Re-run Comparison Benchmark';
+      }
+    }
+  </script>
+</body>
+</html>

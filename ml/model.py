@@ -7,7 +7,9 @@ Provides:
 - Embedding serialization for SQLite storage
 """
 
+import os
 import io
+import pickle
 import soundfile as sf
 import librosa
 import numpy as np
@@ -82,15 +84,15 @@ class VoiceEmbeddingCNN(nn.Module):
         return emb
 
 
-import os
-
 # Global singleton instance of the model
 _MODEL_INSTANCE: VoiceEmbeddingCNN | None = None
+_MODEL_LOAD_ERROR: str | None = None
+_MODEL_WEIGHTS_LOADED: bool = False
 
 
 def get_model() -> VoiceEmbeddingCNN:
     """Return or initialize the singleton VoiceEmbeddingCNN model."""
-    global _MODEL_INSTANCE
+    global _MODEL_INSTANCE, _MODEL_LOAD_ERROR, _MODEL_WEIGHTS_LOADED
     if _MODEL_INSTANCE is None:
         torch.manual_seed(42)  # Deterministic initialization
         model = VoiceEmbeddingCNN(in_channels=3, embedding_dim=128)
@@ -100,9 +102,16 @@ def get_model() -> VoiceEmbeddingCNN:
             try:
                 state_dict = torch.load(weights_path, map_location="cpu")
                 model.load_state_dict(state_dict)
+                _MODEL_WEIGHTS_LOADED = True
+                _MODEL_LOAD_ERROR = None
                 print(f"[ML] Loaded trained weights from {weights_path}")
             except Exception as e:
+                _MODEL_WEIGHTS_LOADED = False
+                _MODEL_LOAD_ERROR = str(e)
                 print(f"[ML] Could not load weights from {weights_path}: {e}")
+        else:
+            _MODEL_WEIGHTS_LOADED = False
+            _MODEL_LOAD_ERROR = f"Weights file not found: {weights_path}"
 
         model.eval()
         _MODEL_INSTANCE = model
@@ -112,6 +121,11 @@ def get_model() -> VoiceEmbeddingCNN:
 from resemblyzer import VoiceEncoder, preprocess_wav
 
 _VOICE_ENCODER_INSTANCE: VoiceEncoder | None = None
+_ECAPA_MODEL_INSTANCE = None
+_ECAPA_LOAD_ERROR: str | None = None
+ECAPA_SAVEDIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "pretrained_models", "ecapa-tdnn")
+)
 
 
 def get_voice_encoder() -> VoiceEncoder:
@@ -120,6 +134,88 @@ def get_voice_encoder() -> VoiceEncoder:
     if _VOICE_ENCODER_INSTANCE is None:
         _VOICE_ENCODER_INSTANCE = VoiceEncoder()
     return _VOICE_ENCODER_INSTANCE
+
+
+def get_ecapa_model():
+    """
+    Return or initialize the singleton SpeechBrain pretrained ECAPA-TDNN model.
+    Caches weights under pretrained_models/ecapa-tdnn using LocalStrategy.COPY
+    for Windows compatibility without requiring symlink privileges.
+    """
+    global _ECAPA_MODEL_INSTANCE, _ECAPA_LOAD_ERROR
+    if _ECAPA_MODEL_INSTANCE is None:
+        try:
+            from speechbrain.inference.speaker import EncoderClassifier
+            from speechbrain.utils.fetching import LocalStrategy
+
+            os.makedirs(ECAPA_SAVEDIR, exist_ok=True)
+            _ECAPA_MODEL_INSTANCE = EncoderClassifier.from_hparams(
+                source="speechbrain/spkrec-ecapa-voxceleb",
+                savedir=ECAPA_SAVEDIR,
+                local_strategy=LocalStrategy.COPY,
+                run_opts={"device": "cpu"},
+            )
+            _ECAPA_LOAD_ERROR = None
+        except Exception as e:
+            _ECAPA_LOAD_ERROR = str(e)
+            raise RuntimeError(f"Failed to load SpeechBrain ECAPA-TDNN model: {e}") from e
+    return _ECAPA_MODEL_INSTANCE
+
+
+def get_models_status() -> dict:
+    """Return live load/weight status for CNN, ECAPA-TDNN, and Resemblyzer models."""
+    weights_path = os.path.join(os.path.dirname(__file__), "model_weights.pth")
+    cnn_status = {
+        "name": "VoiceEmbeddingCNN (Custom PyTorch)",
+        "weights_path": weights_path,
+        "weights_exists": os.path.exists(weights_path),
+        "loaded": False,
+        "trained": False,
+        "embedding_dim": 128,
+        "error": None,
+    }
+    try:
+        get_model()
+        cnn_status["loaded"] = True
+        cnn_status["trained"] = bool(_MODEL_WEIGHTS_LOADED)
+        cnn_status["error"] = _MODEL_LOAD_ERROR
+    except Exception as e:
+        cnn_status["error"] = str(e)
+
+    ecapa_status = {
+        "name": "ECAPA-TDNN (SpeechBrain VoxCeleb)",
+        "savedir": ECAPA_SAVEDIR,
+        "cached": os.path.isdir(ECAPA_SAVEDIR) and len(os.listdir(ECAPA_SAVEDIR)) > 0,
+        "loaded": False,
+        "pretrained": True,
+        "embedding_dim": 192,
+        "error": None,
+    }
+    try:
+        get_ecapa_model()
+        ecapa_status["loaded"] = True
+        ecapa_status["cached"] = True
+    except Exception as e:
+        ecapa_status["error"] = str(e)
+
+    resemblyzer_status = {
+        "name": "Resemblyzer (Pretrained d-vector)",
+        "loaded": False,
+        "pretrained": True,
+        "embedding_dim": 256,
+        "error": None,
+    }
+    try:
+        get_voice_encoder()
+        resemblyzer_status["loaded"] = True
+    except Exception as e:
+        resemblyzer_status["error"] = str(e)
+
+    return {
+        "cnn": cnn_status,
+        "ecapa_tdnn": ecapa_status,
+        "resemblyzer": resemblyzer_status,
+    }
 
 
 def extract_embedding_cnn(audio_input, sr: int = 16000) -> np.ndarray:
@@ -182,6 +278,48 @@ def extract_embedding(audio_input, sr: int = 16000) -> np.ndarray:
     embedding = encoder.embed_utterance(wav)
     embedding = np.asarray(embedding, dtype=np.float32)
 
+    norm = np.linalg.norm(embedding)
+    if norm > 1e-6:
+        embedding = embedding / norm
+    return embedding
+
+
+def extract_embedding_ecapa(audio_input, sr: int = 16000) -> np.ndarray:
+    """
+    Extract an L2-normalized 192-dimensional speaker embedding using SpeechBrain's
+    pretrained ECAPA-TDNN model (speechbrain/spkrec-ecapa-voxceleb).
+    Accepts file path (str) or 1D float32 numpy array.
+    """
+    if isinstance(audio_input, str):
+        try:
+            data, orig_sr = sf.read(audio_input, dtype="float32")
+            if data.ndim > 1:
+                data = np.mean(data, axis=1)
+            if orig_sr != 16000:
+                data = librosa.resample(data, orig_sr=orig_sr, target_sr=16000)
+        except Exception:
+            data, _ = librosa.load(audio_input, sr=16000, mono=True)
+        signal = np.asarray(data, dtype=np.float32)
+    else:
+        signal = np.asarray(audio_input, dtype=np.float32)
+        if signal.ndim > 1:
+            signal = np.mean(signal, axis=1)
+        if sr != 16000:
+            signal = librosa.resample(signal, orig_sr=sr, target_sr=16000)
+
+    # Cap long evaluation files to 10s for consistent CPU inference, pad tiny clips
+    max_samples = 16000 * 10
+    if len(signal) > max_samples:
+        signal = signal[:max_samples]
+    if len(signal) < 1600:
+        signal = np.pad(signal, (0, 1600 - len(signal)), mode="constant")
+
+    classifier = get_ecapa_model()
+    wav_tensor = torch.from_numpy(signal).unsqueeze(0).float()
+    with torch.no_grad():
+        emb_tensor = classifier.encode_batch(wav_tensor)
+
+    embedding = emb_tensor.squeeze().cpu().numpy().astype(np.float32).flatten()
     norm = np.linalg.norm(embedding)
     if norm > 1e-6:
         embedding = embedding / norm

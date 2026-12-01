@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EER Model Evaluation - Voice-Based Authentication</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="dashboard-container wide">
+    <!-- Header / Navbar -->
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 18px; margin-bottom: 24px; flex-wrap: wrap; gap: 12px;">
+      <div>
+        <h2 style="font-size: 21px; font-weight: 700;">Model Evaluation &amp; EER Analysis</h2>
+        <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
+          Speaker verification Equal Error Rate (EER), FAR/FRR trade-off, and confusion matrix metrics
+        </p>
+      </div>
+      <div class="nav-pills">
+        <a href="{{ url_for('auth.dashboard') }}" class="nav-link">Dashboard</a>
+        <a href="{{ url_for('evaluation.evaluation_dashboard') }}" class="nav-link active">EER Evaluation</a>
+        <a href="{{ url_for('evaluation.comparison_dashboard') }}" class="nav-link">CNN vs ECAPA-TDNN</a>
+        <a href="{{ url_for('auth.logout') }}" class="btn btn-secondary" style="width: auto; padding: 8px 14px; font-size: 13px;">Log Out</a>
+      </div>
+    </div>
+
+    <div id="eval-alert" class="alert" style="display: none;"></div>
+
+    <!-- Run Evaluation Controls -->
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+        <div>
+          <h3 class="card-title" style="margin-bottom: 4px;">Evaluation Protocol &amp; Controls</h3>
+          <p style="font-size: 13px; color: var(--text-muted);">
+            Computes genuine and impostor cosine similarity trials from real evaluation speech and generates Matplotlib curves.
+          </p>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <select id="primary-model-select" class="input-field" style="width: auto; padding: 8px 12px; font-size: 13px;">
+            <option value="ecapa">Primary Model: ECAPA-TDNN (SpeechBrain)</option>
+            <option value="cnn">Primary Model: VoiceEmbeddingCNN (PyTorch)</option>
+          </select>
+          <button type="button" id="btn-run-eval" class="btn btn-primary" style="width: auto; padding: 9px 16px; font-size: 13px;" onclick="runLiveEvaluation()">
+            <span id="eval-spinner" class="spinner" style="display: none;"></span>
+            <span id="eval-btn-text">Re-run Live Evaluation</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Distinction explanation -->
+      <div class="phrase-card" style="margin-top: 14px; font-size: 13px; line-height: 1.55;">
+        <strong>Key Concepts:</strong>
+        <br />• <strong>Voice Similarity Score:</strong> Cosine similarity in [-1.0, 1.0] between two L2-normalized speaker embeddings (higher = more acoustically similar).
+        <br />• <strong>Authentication Threshold:</strong> Configurable decision boundary; a verification trial is accepted when <code>score &gt;= threshold</code>.
+        <br />• <strong>Equal Error Rate (EER):</strong> The operating threshold where False Acceptance Rate (FAR) equals False Rejection Rate (FRR); lower EER indicates stronger biometric discrimination.
+      </div>
+    </div>
+
+    {% if results %}
+      {% set p = results['protocol'] %}
+      {% set m = results['primary_model'] %}
+
+      <!-- Dataset & Trial Summary -->
+      <div class="card" style="margin-bottom: 20px;">
+        <h3 class="card-title">Dataset &amp; Trial Protocol</h3>
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-label">Dataset</div>
+            <div class="metric-value" style="font-size: 15px;">{{ p['dataset_label'] }}</div>
+            <div class="metric-sub">{{ p['speakers_evaluated'] }} speakers · {{ p['utterances_evaluated'] }} utterances</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Evaluated Model</div>
+            <div class="metric-value" style="font-size: 15px;">{{ m['model_name'] }}</div>
+            <div class="metric-sub">{{ m['embedding_dim'] }}-D L2-normalized embedding</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Genuine Trials</div>
+            <div class="metric-value" style="color: #34d399;">{{ p['genuine_trials'] }}</div>
+            <div class="metric-sub">Same-speaker pairs</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Impostor Trials</div>
+            <div class="metric-value" style="color: #f87171;">{{ p['impostor_trials'] }}</div>
+            <div class="metric-sub">Different-speaker pairs ({{ p['total_trials'] }} total)</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Measured Biometric Metrics -->
+      <div class="card" style="margin-bottom: 20px;">
+        <h3 class="card-title">Measured Verification Metrics (at Optimal EER Threshold: {{ m['eer_threshold'] }})</h3>
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-label">Equal Error Rate (EER)</div>
+            <div class="metric-value" style="color: #facc15;">{{ m['eer_percent'] }}%</div>
+            <div class="metric-sub">Threshold = {{ m['eer_threshold'] }}</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Accuracy</div>
+            <div class="metric-value">{{ m['accuracy'] }}%</div>
+            <div class="metric-sub">AUC-ROC = {{ m['auc_roc'] }}</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Precision / Recall</div>
+            <div class="metric-value" style="font-size: 19px;">{{ m['precision'] }}% / {{ m['recall'] }}%</div>
+            <div class="metric-sub">F1-Score = {{ m['f1_score'] }}%</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">FAR / FRR</div>
+            <div class="metric-value" style="font-size: 19px;">{{ m['far_percent'] }}% / {{ m['frr_percent'] }}%</div>
+            <div class="metric-sub">Mean Genuine: {{ m['mean_genuine'] }} | Impostor: {{ m['mean_impostor'] }}</div>
+          </div>
+        </div>
+
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Confusion Matrix Cell</th>
+              <th>Count</th>
+              <th>Meaning</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>True Negatives (TN)</td>
+              <td>{{ m['confusion_matrix']['tn'] }}</td>
+              <td>Impostor pairs correctly rejected</td>
+            </tr>
+            <tr>
+              <td>False Positives (FP)</td>
+              <td>{{ m['confusion_matrix']['fp'] }}</td>
+              <td>Impostor pairs falsely accepted (drives FAR)</td>
+            </tr>
+            <tr>
+              <td>False Negatives (FN)</td>
+              <td>{{ m['confusion_matrix']['fn'] }}</td>
+              <td>Genuine pairs falsely rejected (drives FRR)</td>
+            </tr>
+            <tr>
+              <td>True Positives (TP)</td>
+              <td>{{ m['confusion_matrix']['tp'] }}</td>
+              <td>Genuine pairs correctly accepted</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Matplotlib Graphs -->
+      <div class="card">
+        <h3 class="card-title">Evaluation Visualizations (Matplotlib)</h3>
+        <div class="charts-grid">
+          <div class="chart-card">
+            <h4>1. FAR vs Threshold</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=results['plots']['far_vs_threshold']) }}" alt="FAR vs Threshold" />
+          </div>
+          <div class="chart-card">
+            <h4>2. FRR vs Threshold</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=results['plots']['frr_vs_threshold']) }}" alt="FRR vs Threshold" />
+          </div>
+          <div class="chart-card">
+            <h4>3. FAR vs FRR (EER Intersection)</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=results['plots']['far_vs_frr']) }}" alt="FAR vs FRR" />
+          </div>
+          <div class="chart-card">
+            <h4>4. Confusion Matrix</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=results['plots']['confusion_matrix']) }}" alt="Confusion Matrix" />
+          </div>
+          <div class="chart-card">
+            <h4>5. ROC Curve</h4>
+            <img src="{{ url_for('evaluation.serve_plot', filename=results['plots']['roc_curve']) }}" alt="ROC Curve" />
+          </div>
+        </div>
+      </div>
+    {% else %}
+      <div class="alert alert-warning">
+        <span>No evaluation results have been generated yet. Click "Re-run Live Evaluation" or run <code>python -m ml.evaluate</code> after preparing an evaluation dataset.</span>
+      </div>
+    {% endif %}
+  </div>
+
+  <script>
+    async function runLiveEvaluation() {
+      const btn = document.getElementById('btn-run-eval');
+      const spinner = document.getElementById('eval-spinner');
+      const label = document.getElementById('eval-btn-text');
+      const alertBox = document.getElementById('eval-alert');
+      const primary = document.getElementById('primary-model-select').value;
+
+      btn.disabled = true;
+      spinner.style.display = 'inline-block';
+      label.textContent = 'Running Evaluation...';
+      alertBox.style.display = 'none';
+
+      try {
+        const resp = await fetch('/api/evaluate/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ primary }),
+        });
+        const data = await resp.json();
+        if (data.success) {
+          window.location.reload();
+        } else {
+          alertBox.className = 'alert alert-danger';
+          alertBox.textContent = data.error || 'Evaluation failed.';
+          alertBox.style.display = 'flex';
+        }
+      } catch (err) {
+        alertBox.className = 'alert alert-danger';
+        alertBox.textContent = 'Request failed: ' + err.message;
+        alertBox.style.display = 'flex';
+      } finally {
+        btn.disabled = false;
+        spinner.style.display = 'none';
+        label.textContent = 'Re-run Live Evaluation';
+      }
+    }
+  </script>
+</body>
+</html>
