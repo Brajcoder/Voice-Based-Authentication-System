@@ -33,3 +33,9 @@ uploads/
 pretrained_models/
 .cache/
 
+# Datasets and local env
+data/
+.env
+*.flac
+.pytest_cache/
+

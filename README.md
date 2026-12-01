@@ -1,272 +1,180 @@
-# 🎙️ Voice-Based Authentication System
+# 🎙️ Voice-Based Authentication System Using Deep Learning
 
-A production-ready biometric voice authentication platform built with **Flask**, **Resemblyzer (Deep Voice d-vectors)**, **PyTorch CNNs**, **Librosa**, and **SQLite**. 
+A full-stack biometric speaker authentication platform built with **Flask**, **PyTorch**, **SpeechBrain (ECAPA-TDNN)**, **Resemblyzer**, **Librosa**, **Matplotlib**, and **SQLite**.
 
-The system enables secure, passwordless authentication using acoustic speaker characteristics, featuring multi-sample enrollment (up to 3 templates per user), maximum cosine similarity matching, rate limiting, and automated brute-force account lockout protection.
-
----
-
-## 📐 System Architecture
-
-The following diagram illustrates the complete end-to-end architecture from in-browser audio capture to feature extraction, embedding generation, security enforcement, and persistent storage:
-
-```mermaid
-flowchart TD
-    subgraph Client ["Client Browser (Modern UI)"]
-        UI["Web UI (Dashboard / Login / Register)"]
-        MIC["Microphone Capture (Web Audio API)"]
-        VIS["Live Spectrum Visualizer (Canvas API)"]
-        WAV["16-bit PCM WAV Encoder (16kHz Mono)"]
-        MIC --> VIS
-        MIC --> WAV
-        WAV --> UI
-    end
-
-    subgraph Security ["Security & Middleware Layer"]
-        RL["Flask-Limiter (IP-based Rate Limiting)<br/>POST /voice/verify: 5 req/min<br/>POST /voice/enroll: 10 req/min"]
-        LOCK["Brute-Force Lockout Guard<br/>Max 5 consecutive failures<br/>15-minute temporary lockout"]
-        AUTH["Session & Auth Middleware<br/>@login_required<br/>Strict SECRET_KEY runtime check"]
-    end
-
-    subgraph Core ["Flask API Layer (app.py)"]
-        AUTH_BP["Auth Blueprint (/auth)<br/>/register (bcrypt)<br/>/login<br/>/logout"]
-        VOICE_BP["Voice Blueprint (/voice)<br/>/enroll (FIFO buffer, max 3)<br/>/verify (Max cosine similarity)<br/>/reset & /status"]
-    end
-
-    subgraph Pipeline ["Audio Preprocessing & ML Pipeline (ml/)"]
-        LOAD["load_audio()<br/>Context-managed temp files + atexit cleanup"]
-        CLEAN["clean_audio()<br/>Resample to 16 kHz<br/>Silence Trimming (top_db=25)<br/>Peak Normalization (0.95)"]
-        MODELS{"Embedding Extractor"}
-        RESEMBLY["Resemblyzer VoiceEncoder<br/>Pretrained 256-d d-vector<br/>Deep LSTM architecture"]
-        CNN["VoiceEmbeddingCNN (PyTorch)<br/>40 MFCCs + Delta + Delta-Delta<br/>Temporal Statistical Pooling<br/>128-d normalized embedding"]
-    end
-
-    subgraph DB ["Database & Persistence (SQLite)"]
-        SQLITE[("voice_auth.db")]
-        USERS["users Table<br/>voice_embeddings_list (BLOB)<br/>voice_embedding (Legacy BLOB)<br/>voice_fail_count (INTEGER)<br/>voice_locked_until (TIMESTAMP)"]
-        SQLITE --- USERS
-    end
-
-    UI -->|"HTTP POST Requests"| RL
-    RL --> AUTH
-    AUTH --> VOICE_BP
-    AUTH --> AUTH_BP
-    VOICE_BP --> LOCK
-    LOCK -->|"If Locked (HTTP 403)"| UI
-    LOCK -->|"If Allowed"| LOAD
-    LOAD --> CLEAN
-    CLEAN --> MODELS
-    MODELS --> RESEMBLY
-    MODELS -. Alternative .-> CNN
-    RESEMBLY -->|"Enrolled Templates"| USERS
-    RESEMBLY -->|"Verification Vector"| SIM_ENGINE["Similarity Engine<br/>max(cos_sim(test, enrolled_i))"]
-    USERS -->|"Enrolled Templates (Up to 3)"| SIM_ENGINE
-    SIM_ENGINE -->|"Score >= 0.6993 (Match)"| SUCCESS["Match Confirmed (Reset Fail Count)"]
-    SIM_ENGINE -->|"Score < 0.6993 (No Match)"| FAIL["Match Failed (Increment Fail Count)"]
-    SUCCESS --> VOICE_BP
-    FAIL --> VOICE_BP
-```
+This branch (`Pakhi-agrawal`) integrates **Tasks 16–20** into the existing team project while preserving the team's existing multi-sample voice enrollment, Resemblyzer verification pipeline, custom `VoiceEmbeddingCNN`, and Flask-Limiter rate limiting.
 
 ---
 
-## 📊 Biometric Performance & EER Benchmark
+## 📋 Assigned Tasks Implemented (Tasks 16–20)
 
-The speaker verification models were benchmarked on genuine and impostor speech pairs extracted from the **VoxCeleb1** test dataset across **7,140 pairwise comparisons** (20 speakers, 6 utterances each):
-
-### Benchmark Comparison Table
-
-| Metric | Resemblyzer (d-vector) | Custom VoiceEmbeddingCNN | Advantage / Notes |
-| :--- | :---: | :---: | :--- |
-| **Equal Error Rate (EER)** | **`3.00%`** | `10.33%` | **Resemblyzer** achieves **71% lower error rate** |
-| **Area Under ROC (AUC-ROC)** | **`0.9961`** | `0.9519` | Near-perfect discrimination ($\approx 1.0$) |
-| **Optimal EER Threshold** | **`0.6993`** ($\approx 0.70$) | `0.9451` | Default production verification threshold |
-| **Mean Genuine Score** | `0.8671` | `0.9673` | Average similarity for same-speaker pairs |
-| **Mean Impostor Score** | `0.5807` | `0.8885` | Average similarity for different-speaker pairs |
-| **Separation Margin** | **`+0.2864`** | `+0.0788` | **$3.6\times$ wider safety margin** between genuine and impostors |
-| **Embedding Dimension** | `256` | `128` | Compact vector representation |
-| **Inference Latency** | `27.1 ms` | **`16.1 ms`** | Real-time performance on CPU |
-| **Duration Invariance** | Pretrained LSTM | Temporal Statistical Pooling | Both models handle variable-length speech |
-
-> [!TIP]
-> The production threshold is configured to `0.6993` in `voice.py`, which precisely matches the Equal Error Rate operating point where False Acceptance Rate (FAR) equals False Rejection Rate (FRR).
+| Task | Module | Summary of Implementation |
+| :--- | :--- | :--- |
+| **Task 16** | **Frontend Voice Login** | Upgraded voice login UI (`templates/index.html`, `static/recorder.js`) using the browser **`MediaRecorder` API**, Start/Stop/Retry controls, live waveform visualizer, recording status indicator, duration timer, audio playback preview, loading indicator, `/verify` & `/voice/verify` integration with audio format/size validation, configurable threshold, and session-backed dashboard redirection. |
+| **Task 17** | **Fallback Authentication** | Backend-persisted attempt tracking (`users.voice_fail_count` + `auth_attempts` table + Flask session state so page refreshes cannot bypass the limit). After **3 consecutive failed voice attempts**, displays `"You have exceeded 3 failed voice authentication attempts. Please log in using your password."` and automatically redirects to `/password-login` supporting **email or username**, show/hide password toggle, bcrypt verification, counter reset on login, and `@login_required` dashboard protection. |
+| **Task 18** | **EER Evaluation** | Research-grade evaluation module (`ml/evaluate.py`, `evaluation_routes.py`, `templates/evaluation.html`) computing genuine & impostor cosine similarity pairs, threshold sweeps, **FAR**, **FRR**, **EER**, **Accuracy**, **Precision**, **Recall**, **F1-Score**, **AUC-ROC**, **Confusion Matrix**, and 5 Matplotlib graphs saved under `results/plots/`. |
+| **Task 19** | **ECAPA-TDNN Comparison** | Integrated SpeechBrain's pretrained **`ECAPA-TDNN`** (`speechbrain/spkrec-ecapa-voxceleb`) in `ml/model.py` with local caching (`pretrained_models/ecapa-tdnn`), Windows-safe `LocalStrategy.COPY`, 192-D L2-normalized embeddings, and side-by-side benchmarking against custom **`VoiceEmbeddingCNN`** on identical dataset trials (`templates/comparison.html`). |
+| **Task 20** | **Report & Demo Preparation** | UI polish, consistent navigation across Dashboard / EER Evaluation / CNN vs ECAPA-TDNN pages, comprehensive `README.md`, measured evaluation results, automated `pytest` suite (`tests/test_tasks_16_to_20.py`), and step-by-step `DEMO_SCRIPT.md`. |
 
 ---
 
-## ⚠️ Known Limitations
+## 🛠️ Technology Stack
 
-While the system demonstrates strong verification metrics (3.00% EER), practical biometric deployments encounter edge cases:
-
-- **No Liveness Detection / Anti-Spoofing:** The current verification engine validates speaker acoustic identity but does not mitigate replay attacks (e.g. pre-recorded audio playback through a loudspeaker) or high-fidelity synthetic voice generation / deepfakes. Production hardening would incorporate challenge-response dynamic passphrases or spectral liveness classifiers.
-- **Single-Device Enrollment & Domain Shift:** Acoustic embeddings are sensitive to microphone frequency response curves. Voice profiles enrolled on a laptop built-in microphone may exhibit reduced similarity scores when verifying from a mobile phone or studio headset.
-- **Acoustic Noise Sensitivity:** While energy-based silence trimming and amplitude normalization mitigate moderate noise, high ambient background noise (low Signal-to-Noise Ratio) can distort mel-filterbank representations and increase the False Rejection Rate (FRR).
-
----
-
-## 🛡️ Security Features
-
-- **Multi-Sample Enrollment (FIFO Buffer):**
-  - Users can enroll up to **3 distinct voice samples** to capture intra-speaker acoustic variation (pitch, morning vs. evening voice, microphone distance).
-  - When a 4th sample is recorded, the system automatically replaces the oldest sample in a FIFO ring buffer.
-  - Verification evaluates the test utterance against all enrolled templates and selects the **maximum cosine similarity score**.
-- **Brute-Force Account Lockout:**
-  - Tracks consecutive failed voice verification attempts (`voice_fail_count`).
-  - After **5 consecutive failed attempts**, voice login for that account is locked for **15 minutes** (`voice_locked_until`).
-  - Requests during the lockout period are rejected before audio processing with HTTP `403` and the exact minutes remaining.
-  - A successful verification immediately resets the failure counter to `0`.
-- **IP-Based Rate Limiting:**
-  - `POST /voice/verify`: Capped at **5 requests per minute** per IP address.
-  - `POST /voice/enroll`: Capped at **10 requests per minute** per IP address.
-  - Exceeding the rate limit returns a standard HTTP `429` JSON response:
-    ```json
-    {"success": false, "error": "Too many attempts. Try again later."}
-    ```
-- **Robust Temporary File Management:**
-  - Audio uploads requiring disk fallbacks use context-managed `tempfile.NamedTemporaryFile(delete=False)`.
-  - Enclosed in strict `try/finally` blocks ensuring immediate deletion after reading.
-  - Registered `@atexit` process handlers automatically clear any dangling files on unexpected shutdown.
-- **Strict Environment Configuration:**
-  - Production requires explicit `SECRET_KEY` definition. The application refuses to start with hardcoded fallback secrets.
+- **Frontend:** HTML5, CSS3 (Dark Glassmorphism UI), Vanilla JavaScript (`MediaRecorder` API, Web Audio `AnalyserNode`, `AudioContext.decodeAudioData`, 16kHz 16-bit PCM WAV encoder)
+- **Backend:** Python 3.12, Flask 3.1.3, Flask-Limiter 4.1.1, Werkzeug, bcrypt
+- **Database:** SQLite (`voice_auth.db`) with `users` and `auth_attempts` tables
+- **Deep Learning & Audio ML:** PyTorch 2.15.0, TorchAudio 2.11.1, SpeechBrain 1.1.2 (`spkrec-ecapa-voxceleb`), Resemblyzer 0.1.4, Librosa 1.0.0, SoundFile, NumPy, SciPy, scikit-learn
+- **Visualization & Testing:** Matplotlib 3.11.2, pytest 9.2.0
 
 ---
 
-## 🚀 Getting Started
+## ⚙️ Setup & Dependency Installation
 
 ### 1. Prerequisites
+- **Python 3.10 – 3.12** (Tested on Python 3.12.13 on Windows)
+- A working browser microphone (for live voice enrollment and login)
+- Optional: `ffmpeg` (only needed if uploading compressed non-WAV files directly outside the browser's built-in WAV conversion)
 
-- **Python 3.10+** (Tested on Python 3.10, 3.11, and 3.12)
-- **C/C++ Build Tools / Pre-built Wheels** (for audio processing libraries)
-- A working microphone (with Web Audio API permissions enabled in your browser)
-
-### 2. Clone the Repository
-
+### 2. Clone & Switch to Branch
 ```bash
-git clone https://github.com/brajcoder/Voice-Based-Authentication-System.git
+git clone https://github.com/Brajcoder/Voice-Based-Authentication-System.git
 cd Voice-Based-Authentication-System
+git switch Pakhi-agrawal
 ```
 
-### 3. Create & Activate Virtual Environment
-
-**Windows (PowerShell):**
+### 3. Virtual Environment & Dependencies (Windows PowerShell)
 ```powershell
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-```
-
-**Linux / macOS:**
-```bash
-python3 -m venv venv
-source venv/bin/activate
-```
-
-### 4. Install Dependencies
-
-```bash
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
+pip install webrtcvad-wheels==2.0.14.post1
 pip install -r requirements.txt
 ```
-
 > [!NOTE]
-> On Windows, `webrtcvad-wheels` is included in `requirements.txt` to avoid requiring Microsoft C++ Build Tools during compilation.
+> On Windows, if `pip install -r requirements.txt` attempts to compile `webrtcvad` from source and requires Visual C++ Build Tools, install `webrtcvad-wheels==2.0.14.post1` first and install `Resemblyzer==0.1.4 --no-deps` if using `uv`.
 
-### 5. Set Environment Variables & Launch
+### 4. Database Configuration
+- The SQLite database (`voice_auth.db`) is automatically initialized and migrated on application startup via `database.init_db(app)`.
+- Tables:
+  - `users`: `id`, `username` (unique), `email` (optional, unique when non-empty), `password_hash` (bcrypt), `voice_embedding` (BLOB), `voice_embeddings_list` (BLOB, up to 3 templates), `voice_fail_count`, `voice_locked_until`, `is_enrolled`, `enrolled_at`, `created_at`.
+  - `auth_attempts`: `id`, `user_id`, `identifier`, `method` (`voice` | `password`), `success`, `similarity_score`, `ip_address`, `message`, `created_at`.
 
-The system strictly requires the `SECRET_KEY` environment variable for cryptographic session security:
-
-**Windows (PowerShell):**
+### 5. Environment Variables & Running the Application
 ```powershell
-$env:SECRET_KEY = "super-secret-random-key-change-in-production"
+$env:SECRET_KEY = "replace-with-a-strong-random-secret-key"
+# Optional configuration:
+# $env:VOICE_SIMILARITY_THRESHOLD = "0.6993"
+# $env:VOICE_MODEL_BACKEND = "resemblyzer"   # resemblyzer | cnn | ecapa-tdnn
 python app.py
 ```
-
-**Windows (Command Prompt):**
-```cmd
-set SECRET_KEY=super-secret-random-key-change-in-production
-python app.py
-```
-
-**Linux / macOS (Bash):**
-```bash
-export SECRET_KEY="super-secret-random-key-change-in-production"
-python app.py
-```
-
-Open your browser and navigate to:
-```
-http://127.0.0.1:5000
-```
+Open **`http://127.0.0.1:5000`** in your browser.
 
 ---
 
-## 📖 Usage Guide
+## 🔐 Workflows
 
-### 1. User Registration
-1. Navigate to `http://127.0.0.1:5000/register`.
-2. Enter a unique username and password.
-3. Upon registration, you will be redirected to the login page.
+### Voice Authentication Workflow (Task 16)
+1. User enters their **Username or Email** on the Voice Login tab (`/login`).
+2. User clicks **Start Recording**, speaks the passphrase (with optional randomized challenge via `/voice/challenge`), and clicks **Stop Recording**.
+3. Browser `MediaRecorder` captures audio, converts it to 16 kHz mono 16-bit PCM WAV, and displays an `<audio>` playback preview (with **Retry Recording** available).
+4. Clicking **Verify Voice** sends `FormData` to `POST /verify` (alias for `/voice/verify`).
+5. Backend validates format & byte size (`45 B – 10 MB`), preprocesses audio (`ml/preprocess.py`), extracts speaker embedding (`ml/model.py`), computes maximum cosine similarity against enrolled templates, and compares against `VOICE_SIMILARITY_THRESHOLD`.
+6. On success, creates an authenticated Flask session (`HttpOnly`, `SameSite=Lax`), resets `voice_fail_count`, logs the attempt, and redirects to `/dashboard`.
 
-### 2. Multi-Sample Voice Enrollment
-1. Log in with your username and password to access the **Dashboard**.
-2. Under **Voice Profile Enrollment**, click the microphone button.
-3. Speak your passphrase clearly into the microphone.
-4. Click **Stop**, review the waveform preview, and click **Save Voice Sample**.
-5. Repeat up to 3 times to store multiple acoustic representations for optimal verification accuracy.
-
-### 3. Biometric Verification & Voice Login
-- **Dashboard Verification Test:** Authenticated users can test their voice in real-time from the dashboard and inspect the cosine similarity score, match percentage, and decision threshold.
-- **Passwordless Voice Login:** From the login screen, switch to the **Login with Voice** tab, enter your username, record your voice, and authenticate without entering a password.
+### Password Fallback Workflow (Task 17)
+1. Every failed voice login attempt increments `users.voice_fail_count` in SQLite and updates session tracking.
+2. Refreshing the page does **not** reset or bypass the attempt limit (`/voice/status` and `/login` read persisted backend counts).
+3. On the **3rd consecutive failed voice attempt**, the backend returns `fallback_required: true` with:
+   > `"You have exceeded 3 failed voice authentication attempts. Please log in using your password."`
+   and the UI automatically redirects to `/password-login`.
+4. Further voice login attempts for that account return HTTP `403` until the user logs in via `/password-login` (supporting **username or email** + bcrypt password verification).
+5. Successful password login creates the authenticated session, logs the attempt, resets `voice_fail_count` to `0`, and redirects to `/dashboard`.
 
 ---
 
-## 🧪 Running Evaluations & Training
+## 📊 Dataset, Model Setup & Evaluation Procedure (Tasks 18 & 19)
 
-### Evaluate Models on VoxCeleb1
+### Dataset Setup
+`ml/evaluate.py` automatically searches for a multi-speaker dataset in this order:
+1. `--dataset <path>` CLI argument or `EVAL_DATASET_PATH` environment variable
+2. `D:\vox1_test_wav\wav` or `D:\vox1_test_wav` (**VoxCeleb1 Test** — recommended if downloaded locally)
+3. `data/eval_dataset/LibriSpeech/dev-clean-2` (**OpenSLR Mini-LibriSpeech**, CC BY 4.0)
 
-To reproduce the EER benchmark and compare Resemblyzer against the PyTorch CNN:
+To download the open-access Mini-LibriSpeech dataset locally (gitignored under `data/`):
+```powershell
+python -m ml.download_dataset
+```
+> [!IMPORTANT]
+> Datasets (`data/`), model caches (`pretrained_models/`), recordings (`*.wav`, `*.flac`), and `.db` files are excluded via `.gitignore` and must never be committed to GitHub.
 
-```bash
-# Evaluate Resemblyzer d-vector
+### Model Loading & Training
+- **Custom `VoiceEmbeddingCNN`:** Trained backbone weights are stored in `ml/model_weights.pth` (128-D normalized embeddings from 40 MFCCs + delta + delta-delta + acoustic stats). To retrain on VoxCeleb1, place the dataset at `D:\vox1_test_wav\wav` and run `python -m ml.train`.
+- **Pretrained `ECAPA-TDNN`:** Automatically downloaded from HuggingFace (`speechbrain/spkrec-ecapa-voxceleb`) on first load into `pretrained_models/ecapa-tdnn` using `LocalStrategy.COPY` (avoids Windows symlink permission errors) and produces 192-D L2-normalized embeddings.
+
+### Running EER Evaluation & CNN vs ECAPA-TDNN Comparison
+```powershell
 python -m ml.evaluate
-
-# Evaluate PyTorch VoiceEmbeddingCNN
-python -m ml.evaluate --model cnn
 ```
+This evaluates both **Custom `VoiceEmbeddingCNN`** and **Pretrained `ECAPA-TDNN`** on the exact same speaker utterances and pairwise trial protocol, saves JSON reports to `results/evaluation_results.json` and `results/comparison_results.json`, and generates 9 Matplotlib graphs in `results/plots/`:
+- `far_vs_threshold.png`, `frr_vs_threshold.png`, `far_vs_frr.png`, `confusion_matrix.png`, `roc_curve.png`
+- `comparison_eer.png`, `comparison_far_frr.png`, `comparison_inference_time.png`, `comparison_roc.png`
 
-### Train Custom VoiceEmbeddingCNN
+Logged-in users can view and re-run evaluations directly in the UI at `/evaluation` and `/comparison`.
 
-To retrain the PyTorch CNN on speaker identification using CrossEntropyLoss and the Adam optimizer:
+---
 
-```bash
-python -m ml.train
+## 📈 Measured Results (Actual Experimental Output)
+
+All metrics below were measured locally using `python -m ml.evaluate` on **OpenSLR Mini-LibriSpeech (`dev-clean-2`)** across **20 speakers × 6 utterances (120 audio files)** generating **7,140 pairwise comparisons** (**300 genuine trials**, **6,840 impostor trials**) on CPU.
+
+> **Distinction of Key Terms:**
+> - **Voice Similarity Score:** Cosine similarity in `[-1.0, 1.0]` between two L2-normalized speaker embeddings.
+> - **Authentication Threshold:** Configurable cutoff (`score >= threshold` accepts the speaker).
+> - **Equal Error Rate (EER):** Operating point where False Acceptance Rate (FAR) equals False Rejection Rate (FRR); lower EER means better speaker discrimination.
+
+### Custom `VoiceEmbeddingCNN` vs Pretrained `ECAPA-TDNN` (Same 7,140 Trials)
+
+| Metric | Custom `VoiceEmbeddingCNN` | Pretrained `ECAPA-TDNN` |
+| :--- | :---: | :---: |
+| **Model Status** | Trained (`ml/model_weights.pth`) | Pretrained (`speechbrain/spkrec-ecapa-voxceleb`) |
+| **Embedding Dimension** | 128 | 192 |
+| **Equal Error Rate (EER)** | `17.67%` | **`0.25%`** |
+| **Optimal EER Threshold** | `0.9611` | `0.3652` |
+| **Accuracy (@ EER Threshold)** | `82.37%` | **`99.75%`** |
+| **Precision** | `17.00%` | **`94.62%`** |
+| **Recall** | `82.33%` | **`99.67%`** |
+| **F1-Score** | `28.18%` | **`97.08%`** |
+| **FAR (@ EER Threshold)** | `17.63%` | **`0.25%`** |
+| **FRR (@ EER Threshold)** | `17.67%` | **`0.33%`** |
+| **AUC-ROC** | `0.9041` | **`1.0000`** |
+| **Mean Genuine Score** | `0.9720` (std `0.0135`) | `0.7354` (std `0.1066`) |
+| **Mean Impostor Score** | `0.9297` (std `0.0336`) | `0.0823` (std `0.0906`) |
+| **Separation Margin** | `+0.0423` | **`+0.6532`** |
+| **Inference Time (CPU)** | **`62.85 ms / utterance`** (`7.542 s` total) | `440.81 ms / utterance` (`52.897 s` total) |
+
+**Experimental Observations:**
+- **Verification Accuracy:** Pretrained **ECAPA-TDNN** outperforms the custom `VoiceEmbeddingCNN` by **17.42 percentage points in EER** (`0.25%` vs `17.67%`) and produces a much wider genuine-vs-impostor separation margin (`+0.6532` vs `+0.0423`), resulting in only 17 false acceptances and 1 false rejection across 7,140 trials.
+- **Why:** `VoiceEmbeddingCNN` was trained on a small 35-speaker VoxCeleb1 subset using CrossEntropyLoss, so its cosine embeddings cluster tightly (`0.92–0.97`) on unseen LibriSpeech speakers. ECAPA-TDNN uses channel- and context-dependent attention (SE-Res2Net blocks + attentive statistical pooling + AAM-Softmax) trained on large-scale VoxCeleb data.
+- **Latency Trade-off:** `VoiceEmbeddingCNN` is ~`7.0×` faster per utterance on CPU (`62.85 ms` vs `440.81 ms`), making lightweight CNNs attractive for ultra-constrained edge devices, whereas ECAPA-TDNN (`~0.44 s/sample`) remains well within real-time interactive login tolerances with dramatically superior security.
+
+*(Note: Team members' earlier VoxCeleb1 benchmark for Resemblyzer d-vector vs VoiceEmbeddingCNN on `D:\vox1_test_wav` is distinct from the Mini-LibriSpeech benchmark above; always compare models on the exact same dataset.)*
+
+---
+
+## 🧪 Testing Instructions
+
+Run the automated test suite covering Tasks 16–20:
+```powershell
+python -m pytest -v
 ```
 
 ---
 
-## 📁 Repository Structure
+## ⚠️ Known Limitations & Security Considerations
 
-```
-Voice-Based-Authentication-System/
-├── app.py                  # Flask application factory, error handlers & routing
-├── database.py             # SQLite schema, migrations, CRUD & lockout management
-├── auth.py                 # Password authentication, session control, login_required
-├── voice.py                # Biometric enrollment, verification & rate limiting
-├── extensions.py           # Shared extensions (Flask-Limiter)
-├── voice_auth.db           # SQLite database (auto-generated on first run; ignored by git)
-├── requirements.txt        # Pinned Python package dependencies
-├── ml/
-│   ├── preprocess.py       # Resampling, silence trimming, normalization & safe temp files
-│   ├── features.py         # 40-MFCCs, velocity (delta), acceleration (delta-delta)
-│   ├── model.py            # Resemblyzer VoiceEncoder + PyTorch VoiceEmbeddingCNN
-│   ├── dataset.py          # VoxCeleb dataset loader with noise augmentation
-│   ├── train.py            # Speaker classifier training with CrossEntropyLoss & Adam
-│   └── evaluate.py         # EER, AUC-ROC & threshold benchmarking script
-├── static/
-│   ├── recorder.js         # Browser audio recorder, PCM WAV encoder & visualizer
-│   └── style.css           # Modern dark-mode UI stylesheet
-└── templates/
-    ├── index.html          # Dual-mode login page (Password & Voice login)
-    ├── register.html       # User registration page
-    └── dashboard.html      # Biometric enrollment & live verification dashboard
-```
+- **Replay & Synthetic Voice (Anti-Spoofing) Limitations:** While `/voice/challenge` provides an optional randomized spoken prompt in the UI, the current acoustic verification backend performs text-independent speaker embedding matching without automatic speech recognition (ASR) verification or dedicated acoustic liveness / deepfake detection (e.g., ASVspoof CM models). Consequently, the system does **not** provide complete protection against audio replay attacks or high-fidelity voice synthesis/deepfakes.
+- **Hardware & Environment Sensitivity:** Microphone frequency response differences and strong background noise can lower cosine similarity and increase False Rejection Rate (FRR).
+- **Session & Input Hardening:** Passwords are hashed with `bcrypt`, session cookies use `HttpOnly` and `SameSite=Lax`, audio uploads validate extensions/MIME/sizes (`45 B – 10 MB`), and failed attempts are persisted in SQLite.
 
 ---
 
