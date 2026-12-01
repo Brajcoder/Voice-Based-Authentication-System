@@ -46,6 +46,19 @@
       </div>
 
       <div class="form-group">
+        <label for="email">Email (Optional, for password fallback login)</label>
+        <input
+          type="email"
+          id="email"
+          name="email"
+          class="input-field"
+          placeholder="you@example.com"
+          value="{{ email or '' }}"
+          autocomplete="email"
+        />
+      </div>
+
+      <div class="form-group">
         <label for="password">Password</label>
         <input
           type="password"

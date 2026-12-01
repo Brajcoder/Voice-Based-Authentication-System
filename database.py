@@ -59,6 +59,7 @@ def init_db(app=None):
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
+            email TEXT,
             password_hash TEXT NOT NULL,
             voice_embedding BLOB,
             voice_embeddings_list BLOB,
@@ -73,12 +74,39 @@ def init_db(app=None):
     # Check if new columns exist (for migration of existing databases)
     cursor.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cursor.fetchall()]
+    if "email" not in columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN email TEXT")
     if "voice_embeddings_list" not in columns:
         cursor.execute("ALTER TABLE users ADD COLUMN voice_embeddings_list BLOB")
     if "voice_fail_count" not in columns:
         cursor.execute("ALTER TABLE users ADD COLUMN voice_fail_count INTEGER DEFAULT 0")
     if "voice_locked_until" not in columns:
         cursor.execute("ALTER TABLE users ADD COLUMN voice_locked_until TIMESTAMP")
+
+    cursor.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique
+        ON users(LOWER(email))
+        WHERE email IS NOT NULL AND email != ''
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS auth_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            identifier TEXT NOT NULL,
+            method TEXT NOT NULL,
+            success INTEGER NOT NULL,
+            similarity_score REAL,
+            ip_address TEXT,
+            message TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        );
+        """
+    )
 
     db.commit()
     db.close()
@@ -131,17 +159,18 @@ def bytes_to_embeddings_list(data: bytes | None) -> list:
     return []
 
 
-def create_user(username: str, password_hash: str) -> int | None:
+def create_user(username: str, password_hash: str, email: str | None = None) -> int | None:
     """
-    Create a new user with hashed password.
-    Returns the user id if successful, or None if username already exists.
+    Create a new user with hashed password and optional email.
+    Returns the user id if successful, or None if username/email already exists.
     """
     db = get_db()
     cursor = db.cursor()
+    clean_email = email.strip().lower() if email and email.strip() else None
     try:
         cursor.execute(
-            "INSERT INTO users (username, password_hash) VALUES (?, ?)",
-            (username.strip(), password_hash),
+            "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+            (username.strip(), clean_email, password_hash),
         )
         db.commit()
         return cursor.lastrowid
@@ -154,6 +183,30 @@ def get_user_by_username(username: str) -> sqlite3.Row | None:
     db = get_db()
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users WHERE username = ?", (username.strip(),))
+    return cursor.fetchone()
+
+
+def get_user_by_email(email: str) -> sqlite3.Row | None:
+    """Retrieve user record by email (case-insensitive)."""
+    if not email or not email.strip():
+        return None
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute("SELECT * FROM users WHERE LOWER(email) = LOWER(?)", (email.strip(),))
+    return cursor.fetchone()
+
+
+def get_user_by_identifier(identifier: str) -> sqlite3.Row | None:
+    """Retrieve user record by username or email."""
+    clean = (identifier or "").strip()
+    if not clean:
+        return None
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute(
+        "SELECT * FROM users WHERE username = ? OR LOWER(email) = LOWER(?)",
+        (clean, clean),
+    )
     return cursor.fetchone()
 
 
@@ -421,4 +474,75 @@ def reset_voice_fail(user_id: int) -> bool:
     )
     db.commit()
     return cursor.rowcount > 0
+
+
+def get_voice_fail_count(user_id: int) -> int:
+    """Return consecutive failed voice attempts count for a user."""
+    is_voice_locked(user_id)
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute("SELECT voice_fail_count FROM users WHERE id = ?", (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        return 0
+    return int(row["voice_fail_count"] or 0)
+
+
+def log_auth_attempt(
+    identifier: str,
+    method: str,
+    success: bool,
+    user_id: int | None = None,
+    similarity_score: float | None = None,
+    ip_address: str | None = None,
+    message: str | None = None,
+) -> int:
+    """Persist an authentication attempt record in SQLite for auditing."""
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute(
+        """
+        INSERT INTO auth_attempts
+            (user_id, identifier, method, success, similarity_score, ip_address, message)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            user_id,
+            (identifier or "").strip() or "unknown",
+            method,
+            1 if success else 0,
+            float(similarity_score) if similarity_score is not None else None,
+            ip_address,
+            message,
+        ),
+    )
+    db.commit()
+    return cursor.lastrowid
+
+
+def get_recent_auth_attempts(user_id: int | None = None, limit: int = 20) -> list[sqlite3.Row]:
+    """Retrieve recent authentication attempts (optionally filtered by user_id)."""
+    db = get_db()
+    cursor = db.cursor()
+    if user_id is not None:
+        cursor.execute(
+            """
+            SELECT * FROM auth_attempts
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT * FROM auth_attempts
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    return cursor.fetchall()
+
 

@@ -31,7 +31,10 @@
         </div>
       </div>
 
-      <div style="display: flex; gap: 10px;">
+      <div class="nav-pills">
+        <a href="{{ url_for('auth.dashboard') }}" class="nav-link active">Dashboard</a>
+        <a href="{{ url_for('evaluation.evaluation_dashboard') }}" class="nav-link">EER Evaluation</a>
+        <a href="{{ url_for('evaluation.comparison_dashboard') }}" class="nav-link">CNN vs ECAPA-TDNN</a>
         {% if user['is_enrolled'] %}
           <button type="button" class="btn btn-outline-danger" style="width: auto; padding: 8px 16px; font-size: 13px;" onclick="resetVoice()">
             Reset Voice Profile
@@ -160,6 +163,40 @@
         </div>
       </div>
     </div>
+
+    {% if recent_attempts %}
+      <div class="card" style="margin-top: 24px;">
+        <h3 class="card-title">Recent Authentication Activity</h3>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Method</th>
+              <th>Status</th>
+              <th>Score</th>
+              <th>Details</th>
+              <th>Timestamp (UTC)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for att in recent_attempts %}
+              <tr>
+                <td style="text-transform: capitalize;">{{ att['method'] }}</td>
+                <td>
+                  {% if att['success'] %}
+                    <span class="status-badge enrolled" style="padding: 3px 10px; font-size: 12px;">Success</span>
+                  {% else %}
+                    <span class="status-badge not-enrolled" style="padding: 3px 10px; font-size: 12px;">Failed</span>
+                  {% endif %}
+                </td>
+                <td>{{ '%.4f'|format(att['similarity_score']) if att['similarity_score'] is not none else '—' }}</td>
+                <td>{{ att['message'] or '—' }}</td>
+                <td style="color: var(--text-muted);">{{ att['created_at'] }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
   </div>
 
   <script src="{{ url_for('static', filename='recorder.js') }}"></script>
