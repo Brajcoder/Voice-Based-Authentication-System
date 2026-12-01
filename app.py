@@ -8,7 +8,8 @@ from flask import Flask, redirect, url_for, session, render_template, jsonify
 from database import init_db
 from extensions import limiter
 from auth import auth_bp
-from voice import voice_bp
+from voice import voice_bp, verify as voice_verify_view
+from evaluation_routes import eval_bp
 
 
 def create_app(test_config=None) -> Flask:
@@ -31,6 +32,13 @@ def create_app(test_config=None) -> Flask:
     app.config.from_mapping(
         SECRET_KEY=secret_key,
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # Max 16MB upload
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "0") == "1",
+        VOICE_SIMILARITY_THRESHOLD=float(
+            os.environ.get("VOICE_SIMILARITY_THRESHOLD", "0.6993")
+        ),
+        VOICE_MODEL_BACKEND=os.environ.get("VOICE_MODEL_BACKEND", "resemblyzer"),
     )
 
     if test_config:
@@ -43,6 +51,13 @@ def create_app(test_config=None) -> Flask:
     # Register Blueprints
     app.register_blueprint(auth_bp)
     app.register_blueprint(voice_bp)
+    app.register_blueprint(eval_bp)
+
+    @app.route("/verify", methods=["POST"])
+    @limiter.limit("15 per minute")
+    def verify_alias():
+        """Top-level /verify endpoint delegating to voice.verify."""
+        return voice_verify_view()
 
     @app.route("/")
     def index():

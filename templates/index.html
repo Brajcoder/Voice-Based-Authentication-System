@@ -16,7 +16,7 @@
         </svg>
       </div>
       <h1 class="title">Voice Authentication</h1>
-      <p class="subtitle">Secure multi-factor biometrics & password portal</p>
+      <p class="subtitle">Secure biometric voice login &amp; password portal</p>
     </div>
 
     <!-- Flash Messages -->
@@ -30,85 +30,98 @@
       {% endif %}
     {% endwith %}
 
+    {% if fallback_required and fallback_message %}
+      <div class="alert alert-warning" id="fallback-banner">
+        <span>{{ fallback_message }}</span>
+      </div>
+    {% endif %}
+
     <div id="client-alert" class="alert" style="display: none;"></div>
 
     <!-- Login Mode Tabs -->
     <div class="tabs-header">
-      <button type="button" class="tab-btn active" id="tab-btn-password" onclick="switchTab('password')">
-        Password Login
-      </button>
-      <button type="button" class="tab-btn" id="tab-btn-voice" onclick="switchTab('voice')">
+      <button
+        type="button"
+        class="tab-btn {% if active_mode != 'password' %}active{% endif %}"
+        id="tab-btn-voice"
+        onclick="switchTab('voice')"
+      >
         Voice Login
       </button>
+      <button
+        type="button"
+        class="tab-btn {% if active_mode == 'password' %}active{% endif %}"
+        id="tab-btn-password"
+        onclick="switchTab('password')"
+      >
+        Password Login
+      </button>
     </div>
 
-    <!-- Tab 1: Password Form -->
-    <div class="tab-pane active" id="tab-password">
-      <form action="{{ url_for('auth.login') }}" method="POST">
-        <div class="form-group">
-          <label for="username">Username</label>
-          <input
-            type="text"
-            id="username"
-            name="username"
-            class="input-field"
-            placeholder="Enter your username"
-            value="{{ username or '' }}"
-            required
-            autocomplete="username"
-          />
-        </div>
-
-        <div class="form-group">
-          <label for="password">Password</label>
-          <input
-            type="password"
-            id="password"
-            name="password"
-            class="input-field"
-            placeholder="Enter your password"
-            required
-            autocomplete="current-password"
-          />
-        </div>
-
-        <button type="submit" class="btn btn-primary">
-          Sign In with Password
-        </button>
-      </form>
-    </div>
-
-    <!-- Tab 2: Voice Login -->
-    <div class="tab-pane" id="tab-voice">
+    <!-- Tab 1: Voice Login -->
+    <div class="tab-pane {% if active_mode != 'password' %}active{% endif %}" id="tab-voice">
       <div class="form-group">
-        <label for="voice-username">Username</label>
+        <label for="voice-username">Username or Email</label>
         <input
           type="text"
           id="voice-username"
           class="input-field"
-          placeholder="Enter enrolled username"
+          placeholder="Enter enrolled username or email"
           value="{{ username or '' }}"
+          autocomplete="username"
         />
       </div>
 
-      <div class="phrase-card">
-        Passphrase: <strong>"My voice is my secure password"</strong>
+      <div class="phrase-card" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <div>
+          Passphrase: <strong id="voice-phrase-text">"My voice is my secure password"</strong>
+        </div>
+        <button type="button" class="password-toggle-btn" style="position: static;" onclick="refreshChallengePhrase()" title="Optional anti-replay prompt">
+          New Phrase
+        </button>
       </div>
 
       <div class="recorder-box">
+        <div class="recording-status-row">
+          <span id="voice-status-pill" class="status-pill">Status: Idle</span>
+          <span id="voice-attempt-indicator" class="status-pill">Attempts left: 3 / 3</span>
+        </div>
+
         <canvas id="login-visualizer" class="visualizer-canvas"></canvas>
-        <div class="record-btn-container">
-          <button type="button" id="record-btn-login" class="record-btn" onclick="toggleVoiceLoginRecording()">
-            <svg id="mic-icon-login" width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z"/>
-              <path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/>
-            </svg>
+
+        <div class="timer" id="timer-login">00:00</div>
+        <p id="record-instruction-login" style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">
+          Click Start Recording and speak clearly into your microphone
+        </p>
+
+        <div class="controls-row">
+          <button
+            type="button"
+            id="btn-start-record-login"
+            class="btn btn-primary"
+            onclick="startVoiceLoginRecording()"
+          >
+            Start Recording
+          </button>
+          <button
+            type="button"
+            id="btn-stop-record-login"
+            class="btn btn-danger"
+            onclick="stopVoiceLoginRecording()"
+            disabled
+          >
+            Stop Recording
+          </button>
+          <button
+            type="button"
+            id="btn-retry-voice"
+            class="btn btn-secondary"
+            onclick="retryVoiceLoginRecording()"
+            style="display: none;"
+          >
+            Retry Recording
           </button>
         </div>
-        <div class="timer" id="timer-login">00:00</div>
-        <p id="record-instruction-login" style="font-size: 13px; color: var(--text-muted); margin-top: 8px;">
-          Click the mic and speak the passphrase
-        </p>
 
         <audio id="audio-preview-login" controls style="display: none; width: 100%; margin-top: 14px;"></audio>
       </div>
@@ -120,7 +133,8 @@
         style="display: none;"
         onclick="submitVoiceLogin()"
       >
-        Authenticate with Voice
+        <span id="verify-spinner" class="spinner" style="display: none;"></span>
+        <span id="verify-btn-label">Verify Voice</span>
       </button>
 
       <div id="voice-login-score" class="score-box" style="display: none;">
@@ -133,6 +147,56 @@
         </div>
         <div id="voice-result-msg" style="font-size: 13px; margin-top: 6px;"></div>
       </div>
+
+      <div class="footer-links" style="margin-top: 16px;">
+        Having trouble with voice recognition?
+        <a href="{{ url_for('auth.password_login', username=username or '') }}">Log in with Password instead</a>
+      </div>
+    </div>
+
+    <!-- Tab 2: Password Fallback Form -->
+    <div class="tab-pane {% if active_mode == 'password' %}active{% endif %}" id="tab-password">
+      <form action="{{ url_for('auth.login') }}" method="POST" onsubmit="return validatePasswordForm('identifier-tab', 'password-tab')">
+        <div class="form-group">
+          <label for="identifier-tab">Username or Email</label>
+          <input
+            type="text"
+            id="identifier-tab"
+            name="identifier"
+            class="input-field"
+            placeholder="Enter your username or email"
+            value="{{ username or '' }}"
+            required
+            autocomplete="username"
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="password-tab">Password</label>
+          <div class="password-wrapper">
+            <input
+              type="password"
+              id="password-tab"
+              name="password"
+              class="input-field"
+              placeholder="Enter your password"
+              required
+              autocomplete="current-password"
+            />
+            <button
+              type="button"
+              class="password-toggle-btn"
+              onclick="togglePasswordVisibility('password-tab', this)"
+            >
+              Show
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-primary">
+          Sign In with Password
+        </button>
+      </form>
     </div>
 
     <div class="footer-links">
@@ -152,14 +216,89 @@
     }
 
     function showAlert(msg, category = 'danger') {
-      const alert = document.getElementById('client-alert');
-      alert.className = `alert alert-${category}`;
-      alert.textContent = msg;
-      alert.style.display = 'block';
+      const alertEl = document.getElementById('client-alert');
+      alertEl.className = `alert alert-${category}`;
+      alertEl.textContent = msg;
+      alertEl.style.display = 'flex';
     }
 
     function clearAlert() {
       document.getElementById('client-alert').style.display = 'none';
+    }
+
+    function togglePasswordVisibility(inputId, btn) {
+      const field = document.getElementById(inputId);
+      if (field.type === 'password') {
+        field.type = 'text';
+        btn.textContent = 'Hide';
+      } else {
+        field.type = 'password';
+        btn.textContent = 'Show';
+      }
+    }
+
+    function validatePasswordForm(identId, passId) {
+      const ident = document.getElementById(identId).value.trim();
+      const pass = document.getElementById(passId).value;
+      if (!ident) {
+        showAlert('Please enter your username or email.', 'danger');
+        return false;
+      }
+      if (!pass) {
+        showAlert('Please enter your password.', 'danger');
+        return false;
+      }
+      return true;
+    }
+
+    function setVoiceStatus(label, cssClass = '') {
+      const pill = document.getElementById('voice-status-pill');
+      pill.textContent = `Status: ${label}`;
+      pill.className = `status-pill ${cssClass}`.trim();
+    }
+
+    function updateAttemptIndicator(attemptsRemaining, fallbackRequired = false) {
+      const el = document.getElementById('voice-attempt-indicator');
+      if (fallbackRequired || attemptsRemaining <= 0) {
+        el.textContent = 'Attempts left: 0 / 3 (Password Required)';
+        el.className = 'status-pill recording';
+      } else {
+        el.textContent = `Attempts left: ${attemptsRemaining} / 3`;
+        el.className = 'status-pill';
+      }
+    }
+
+    async function syncVoiceStatus() {
+      const username = document.getElementById('voice-username').value.trim();
+      if (!username) return;
+      try {
+        const status = await VoiceAuthAPI.checkStatus(username);
+        if (status && status.user_found) {
+          const remaining = typeof status.attempts_remaining === 'number' ? status.attempts_remaining : 3;
+          updateAttemptIndicator(remaining, Boolean(status.fallback_required));
+          if (status.fallback_required && status.fallback_url) {
+            showAlert(
+              'You have exceeded 3 failed voice authentication attempts. Please log in using your password.',
+              'warning'
+            );
+            setTimeout(() => {
+              window.location.href = status.fallback_url;
+            }, 1200);
+          }
+        }
+      } catch (_err) {}
+    }
+
+    document.getElementById('voice-username').addEventListener('blur', syncVoiceStatus);
+    window.addEventListener('DOMContentLoaded', syncVoiceStatus);
+
+    async function refreshChallengePhrase() {
+      try {
+        const data = await VoiceAuthAPI.getChallengePhrase();
+        if (data && data.phrase) {
+          document.getElementById('voice-phrase-text').textContent = `"${data.phrase}"`;
+        }
+      } catch (_err) {}
     }
 
     // Voice Recorder for Login
@@ -171,10 +310,14 @@
     const canvas = document.getElementById('login-visualizer');
     const canvasCtx = canvas.getContext('2d');
 
-    function drawVisualizer(dataArray) {
+    function clearVisualizer() {
       canvasCtx.fillStyle = '#090d16';
       canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    clearVisualizer();
 
+    function drawVisualizer(dataArray) {
+      clearVisualizer();
       const barWidth = (canvas.width / dataArray.length) * 2.5;
       let x = 0;
       for (let i = 0; i < dataArray.length; i++) {
@@ -185,70 +328,130 @@
       }
     }
 
-    async function toggleVoiceLoginRecording() {
+    async function startVoiceLoginRecording() {
       clearAlert();
-      const btn = document.getElementById('record-btn-login');
+      const startBtn = document.getElementById('btn-start-record-login');
+      const stopBtn = document.getElementById('btn-stop-record-login');
+      const retryBtn = document.getElementById('btn-retry-voice');
+      const verifyBtn = document.getElementById('btn-verify-voice');
+      const preview = document.getElementById('audio-preview-login');
 
-      if (!voiceLoginRecorder || !voiceLoginRecorder.isRecording) {
-        // Start
-        try {
-          voiceLoginRecorder = new VoiceRecorder({
-            sampleRate: 16000,
-            onVisualizerTick: drawVisualizer,
-            onStateChange: (state) => {
-              if (state === 'recording') {
-                btn.classList.add('recording');
-                document.getElementById('record-instruction-login').textContent = "Speaking... Click to stop";
-              } else {
-                btn.classList.remove('recording');
-                document.getElementById('record-instruction-login').textContent = "Recording complete";
-              }
+      voiceLoginBlob = null;
+      preview.style.display = 'none';
+      preview.removeAttribute('src');
+      retryBtn.style.display = 'none';
+      verifyBtn.style.display = 'none';
+      document.getElementById('voice-login-score').style.display = 'none';
+
+      setVoiceStatus('Requesting Microphone...', 'verifying');
+      startBtn.disabled = true;
+
+      try {
+        voiceLoginRecorder = new VoiceRecorder({
+          sampleRate: 16000,
+          onVisualizerTick: drawVisualizer,
+          onPermissionError: (msg) => {
+            setVoiceStatus('Permission Denied', 'recording');
+            showAlert(msg, 'danger');
+          },
+          onStateChange: (state) => {
+            if (state === 'recording') {
+              setVoiceStatus('Recording', 'recording');
+              document.getElementById('record-instruction-login').textContent =
+                'Recording... Speak clearly, then click Stop Recording';
+            } else if (state === 'stopped') {
+              setVoiceStatus('Recorded - Ready to Verify', 'ready');
+              document.getElementById('record-instruction-login').textContent =
+                'Preview your audio below and click Verify Voice (or Retry Recording)';
             }
-          });
+          }
+        });
 
-          await voiceLoginRecorder.start();
-          secondsElapsed = 0;
-          document.getElementById('timer-login').textContent = "00:00";
-          timerInterval = setInterval(() => {
-            secondsElapsed++;
-            const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
-            const secs = String(secondsElapsed % 60).padStart(2, '0');
-            document.getElementById('timer-login').textContent = `${mins}:${secs}`;
-          }, 1000);
-
-        } catch (err) {
-          showAlert("Microphone permission denied or unsupported: " + err.message);
-        }
-      } else {
-        // Stop
+        await voiceLoginRecorder.start();
+        stopBtn.disabled = false;
+        secondsElapsed = 0;
+        document.getElementById('timer-login').textContent = '00:00';
         clearInterval(timerInterval);
-        voiceLoginBlob = await voiceLoginRecorder.stop();
-
-        if (voiceLoginBlob) {
-          const audioUrl = URL.createObjectURL(voiceLoginBlob);
-          const preview = document.getElementById('audio-preview-login');
-          preview.src = audioUrl;
-          preview.style.display = 'block';
-          document.getElementById('btn-verify-voice').style.display = 'inline-flex';
-        }
+        timerInterval = setInterval(() => {
+          secondsElapsed++;
+          const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
+          const secs = String(secondsElapsed % 60).padStart(2, '0');
+          document.getElementById('timer-login').textContent = `${mins}:${secs}`;
+        }, 1000);
+      } catch (err) {
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+        setVoiceStatus('Microphone Error', 'recording');
+        showAlert(err.message || 'Unable to access microphone.', 'danger');
       }
+    }
+
+    async function stopVoiceLoginRecording() {
+      clearInterval(timerInterval);
+      const startBtn = document.getElementById('btn-start-record-login');
+      const stopBtn = document.getElementById('btn-stop-record-login');
+      const retryBtn = document.getElementById('btn-retry-voice');
+      const verifyBtn = document.getElementById('btn-verify-voice');
+
+      stopBtn.disabled = true;
+
+      if (voiceLoginRecorder && voiceLoginRecorder.isRecording) {
+        voiceLoginBlob = await voiceLoginRecorder.stop();
+      }
+
+      startBtn.disabled = false;
+
+      if (voiceLoginBlob) {
+        const audioUrl = URL.createObjectURL(voiceLoginBlob);
+        const preview = document.getElementById('audio-preview-login');
+        preview.src = audioUrl;
+        preview.style.display = 'block';
+        retryBtn.style.display = 'inline-flex';
+        verifyBtn.style.display = 'inline-flex';
+      } else {
+        setVoiceStatus('Idle', '');
+      }
+    }
+
+    function retryVoiceLoginRecording() {
+      clearAlert();
+      clearInterval(timerInterval);
+      voiceLoginBlob = null;
+      secondsElapsed = 0;
+      document.getElementById('timer-login').textContent = '00:00';
+      document.getElementById('audio-preview-login').style.display = 'none';
+      document.getElementById('audio-preview-login').removeAttribute('src');
+      document.getElementById('btn-retry-voice').style.display = 'none';
+      document.getElementById('btn-verify-voice').style.display = 'none';
+      document.getElementById('voice-login-score').style.display = 'none';
+      document.getElementById('btn-start-record-login').disabled = false;
+      document.getElementById('btn-stop-record-login').disabled = true;
+      document.getElementById('record-instruction-login').textContent =
+        'Click Start Recording and speak clearly into your microphone';
+      setVoiceStatus('Idle', '');
+      clearVisualizer();
     }
 
     async function submitVoiceLogin() {
       clearAlert();
       const username = document.getElementById('voice-username').value.trim();
       if (!username) {
-        showAlert("Please enter your username first.");
+        showAlert('Please enter your username or email first.', 'danger');
         return;
       }
       if (!voiceLoginBlob) {
-        showAlert("Please record your voice passphrase first.");
+        showAlert('Please record your voice first.', 'danger');
         return;
       }
 
       const verifyBtn = document.getElementById('btn-verify-voice');
+      const spinner = document.getElementById('verify-spinner');
+      const btnLabel = document.getElementById('verify-btn-label');
+
       verifyBtn.disabled = true;
-      verifyBtn.textContent = "Verifying biometric voice...";
+      spinner.style.display = 'inline-block';
+      btnLabel.textContent = 'Verifying Voice...';
+      setVoiceStatus('Verifying...', 'verifying');
 
       try {
         const result = await VoiceAuthAPI.verify(voiceLoginBlob, username);
@@ -258,30 +461,47 @@
         const scoreText = document.getElementById('voice-score-text');
         const resultMsg = document.getElementById('voice-result-msg');
 
-        scoreBox.style.display = 'block';
-        scoreBar.style.width = `${result.percentage || 0}%`;
-        scoreText.textContent = `${result.percentage || 0}% (Score: ${result.score || 0})`;
+        if (typeof result.attempts_remaining === 'number') {
+          updateAttemptIndicator(result.attempts_remaining, Boolean(result.fallback_required));
+        }
 
-        if (result.success && result.matched) {
+        if (typeof result.score === 'number') {
+          scoreBox.style.display = 'block';
+          scoreBar.style.width = `${result.percentage || 0}%`;
+          scoreText.textContent = `${result.percentage || 0}% (Score: ${result.score} / Threshold: ${result.threshold})`;
+        }
+
+        const isAuthenticated = Boolean(result.success && (result.authenticated || result.matched));
+        if (isAuthenticated) {
+          setVoiceStatus('Authenticated', 'success');
           resultMsg.style.color = '#34d399';
-          resultMsg.textContent = "Voice match confirmed! Redirecting...";
-          showAlert(result.message, 'success');
+          resultMsg.textContent = 'Voice authentication successful! Redirecting to dashboard...';
+          showAlert(result.message || 'Voice authentication successful', 'success');
           setTimeout(() => {
             window.location.href = result.redirect_url || '/dashboard';
-          }, 1200);
+          }, 900);
         } else {
+          setVoiceStatus('Authentication Failed', 'recording');
           resultMsg.style.color = '#f87171';
-          resultMsg.textContent = result.message || result.error || "Voice match failed.";
-          showAlert(result.message || result.error, 'danger');
+          const errMsg = result.message || result.error || 'Voice authentication failed.';
+          resultMsg.textContent = errMsg;
+          showAlert(errMsg, result.fallback_required ? 'warning' : 'danger');
+
+          if (result.fallback_required && result.fallback_url) {
+            setTimeout(() => {
+              window.location.href = result.fallback_url;
+            }, 1600);
+          }
         }
       } catch (err) {
-        showAlert("Verification request failed: " + err.message);
+        setVoiceStatus('Error', 'recording');
+        showAlert('Verification request failed: ' + err.message, 'danger');
       } finally {
         verifyBtn.disabled = false;
-        verifyBtn.textContent = "Authenticate with Voice";
+        spinner.style.display = 'none';
+        btnLabel.textContent = 'Verify Voice';
       }
     }
   </script>
 </body>
 </html>
-
