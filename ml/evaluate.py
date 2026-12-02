@@ -5,29 +5,24 @@ using genuine and impostor speaker pairs from the VoxCeleb dataset.
 Supports comparing Resemblyzer vs custom VoiceEmbeddingCNN side-by-side.
 """
 
-import os
 import sys
 import time
-import glob
 import argparse
+from functools import partial
 import numpy as np
+import torch
 from sklearn.metrics import roc_curve, roc_auc_score
 from scipy.optimize import brentq
 from scipy.interpolate import interp1d
 
-from ml.model import extract_embedding, extract_embedding_cnn
+from ml.model import VoiceEmbeddingCNN, extract_embedding, extract_embedding_cnn
+from ml.speaker_splits import DATASET_PATH, recordings_for_split
 
 # Ensure immediate unbuffered output in terminal and logs
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
 # ----------------- Configuration -----------------
-DATASET_PATH = r"D:\vox1_test_wav\wav"
-if not os.path.exists(DATASET_PATH):
-    alt_path = r"D:\vox1_test_wav"
-    if os.path.exists(alt_path):
-        DATASET_PATH = alt_path
-
 MAX_SPEAKERS = 20
 SAMPLES_PER_SPEAKER = 6
 # -------------------------------------------------
@@ -141,33 +136,21 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate speaker verification models.")
     parser.add_argument("--model", choices=["all", "cnn", "resemblyzer"], default="all",
                         help="Model to evaluate (default: all for side-by-side comparison)")
+    parser.add_argument("--cnn-weights", help="Path to the trained CNN backbone checkpoint")
     parser.add_argument("--speakers", type=int, default=MAX_SPEAKERS, help="Number of speakers")
     parser.add_argument("--samples", type=int, default=SAMPLES_PER_SPEAKER, help="Samples per speaker")
+    parser.add_argument("--split", choices=["development", "test"], default="development",
+                        help="Speaker group to evaluate (default: development)")
     args = parser.parse_args()
 
     print("=" * 72)
     print(" Voice Biometric Authentication - Side-by-Side Model Evaluation")
     print(f" Dataset Path: {DATASET_PATH}")
-    print(f" Configuration: {args.speakers} speakers, {args.samples} samples/speaker")
+    print(f" Split: {args.split}, up to {args.speakers} speakers, {args.samples} samples/speaker")
     print("=" * 72)
 
-    if not os.path.exists(DATASET_PATH):
-        raise FileNotFoundError(f"Dataset path not found: {DATASET_PATH}")
-
-    speaker_dirs = sorted([
-        d for d in os.listdir(DATASET_PATH)
-        if os.path.isdir(os.path.join(DATASET_PATH, d))
-    ])[:args.speakers]
-
-    file_items = []
-    for spk_idx, spk_id in enumerate(speaker_dirs):
-        spk_path = os.path.join(DATASET_PATH, spk_id)
-        wav_files = sorted(glob.glob(os.path.join(spk_path, "**", "*.wav"), recursive=True))
-        selected_wavs = wav_files[:args.samples]
-        for w in selected_wavs:
-            file_items.append((w, spk_idx))
-
-    print(f"Gathered {len(file_items)} audio recordings across {len(speaker_dirs)} speakers.")
+    file_items, speaker_count = recordings_for_split(DATASET_PATH, args.split, args.speakers, args.samples)
+    print(f"Gathered {len(file_items)} audio recordings across {speaker_count} speakers.")
 
     results = []
 
@@ -178,7 +161,12 @@ def main():
 
     # 2. Custom CNN Evaluation
     if args.model in ["all", "cnn"]:
-        res_cnn = run_evaluation(extract_embedding_cnn, "VoiceEmbeddingCNN (Trained on VoxCeleb)", file_items)
+        extractor = extract_embedding_cnn
+        if args.cnn_weights:
+            cnn = VoiceEmbeddingCNN()
+            cnn.load_state_dict(torch.load(args.cnn_weights, map_location="cpu", weights_only=True))
+            extractor = partial(extract_embedding_cnn, model=cnn.eval())
+        res_cnn = run_evaluation(extractor, "VoiceEmbeddingCNN (Trained on VoxCeleb)", file_items)
         results.append(res_cnn)
 
     # Side-by-Side Comparison Output

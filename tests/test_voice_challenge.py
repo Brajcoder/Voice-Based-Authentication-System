@@ -1,0 +1,100 @@
+import io
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from flask import Flask
+import numpy as np
+import soundfile as sf
+
+import database
+from extensions import limiter
+import voice
+
+
+class SpokenChallengeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_name = patch.object(database, "DB_NAME", str(Path(tmp.name) / "test.db"))
+        db_name.start()
+        self.addCleanup(db_name.stop)
+        self.app = Flask(__name__)
+        self.app.config.update(TESTING=True, SECRET_KEY="test", RATELIMIT_ENABLED=False)
+        database.init_db(self.app)
+        limiter.init_app(self.app)
+        self.app.register_blueprint(voice.voice_bp)
+        self.client = self.app.test_client()
+        self.vector = np.ones(256, dtype=np.float32) / 16
+        with self.app.app_context():
+            self.user = database.create_user("speaker", "unused")
+            database.save_voice_embedding(self.user, voice.embedding_to_bytes(self.vector))
+
+    def challenge(self):
+        result = self.client.post("/voice/challenge", data={"username": "speaker"})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(len(result.json["phrase"].split()), 6)
+        self.assertEqual(result.headers["Cache-Control"], "no-store")
+        return result.json
+
+    def submit(self, challenge, username="speaker", client=None):
+        audio = io.BytesIO()
+        sf.write(audio, np.ones(32000, dtype=np.float32) / 10, 16000, format="WAV")
+        audio.seek(0)
+        return (client or self.client).post("/voice/verify", data={
+            "username": username, "challenge_id": challenge["challenge_id"], "audio": (audio, "test.wav")})
+
+    def test_replacement_binding_and_expiry(self):
+        old, current = self.challenge(), self.challenge()
+        self.assertEqual(self.submit(old).status_code, 400)
+        self.assertEqual(self.submit(current, username="other").status_code, 400)
+        self.assertEqual(self.submit(current, client=self.app.test_client()).status_code, 400)
+        with self.app.app_context(), database.get_db() as db:
+            db.execute("UPDATE voice_challenges SET expires_at=0")
+        self.assertEqual(self.submit(current).status_code, 400)
+
+    def test_wrong_words_consume_attempt_before_speaker_scoring(self):
+        challenge = self.challenge()
+        with patch.object(voice, "recognize_digits", return_value=""), patch.object(voice, "extract_embedding") as enc:
+            self.assertEqual(self.submit(challenge).status_code, 401)
+            self.assertEqual(self.submit(challenge).status_code, 400)
+            enc.assert_not_called()
+        with self.client.session_transaction() as session:
+            self.assertNotIn("user_id", session)
+
+    def test_only_one_consumer_wins(self):
+        with self.app.app_context():
+            database.store_challenge("owner", "subject", "token", "test phrase", 90)
+        def take(_):
+            with self.app.app_context():
+                return database.consume_challenge("owner", "subject", "token")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(take, range(2)), ["test phrase", None])
+
+    def test_threshold_and_correct_phrase_required(self):
+        root = Path(__file__).resolve().parents[1]
+        report = json.loads((root / "ml/login_development.json").read_text())
+        cutoff = report["models"]["resemblyzer"]["calibrated"]["threshold"]
+        self.assertEqual(voice.SIMILARITY_THRESHOLD, cutoff)
+        for score, expected in [(0.72, False), (cutoff, True)]:
+            challenge = self.challenge()
+            with patch.object(voice, "recognize_digits", return_value=challenge["phrase"]), \
+                    patch.object(voice, "extract_embedding", return_value=self.vector), \
+                    patch.object(voice, "compute_similarity", return_value=score):
+                self.assertEqual(self.submit(challenge).json["logged_in"], expected)
+            with self.client.session_transaction() as session:
+                self.assertEqual(session.get("user_id") == self.user, expected)
+
+    def test_recognizer_failure_and_dashboard_binding(self):
+        login = self.challenge()
+        with self.client.session_transaction() as session:
+            session["user_id"] = self.user
+        self.assertEqual(self.submit(login).status_code, 400)
+        dashboard = self.challenge()
+        with patch.object(voice, "recognize_digits", side_effect=RuntimeError("unavailable")), \
+                self.assertLogs(self.app.name, level="ERROR"):
+            self.assertEqual(self.submit(dashboard).status_code, 503)
+        self.assertEqual(self.submit(dashboard).status_code, 400)

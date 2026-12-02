@@ -10,6 +10,7 @@ numpy==1.26.4
 scipy==1.15.3
 soundfile==0.13.1
 Resemblyzer==0.1.4
+pocketsphinx==5.0.4
 # Resemblyzer's webrtcvad dependency imports pkg_resources at runtime.
 setuptools==80.9.0
 

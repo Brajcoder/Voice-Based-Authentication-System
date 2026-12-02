@@ -241,9 +241,19 @@ const VoiceAuthAPI = {
   /**
    * Submit audio blob for voice verification
    */
-  async verify(audioBlob, username = null) {
+  async challenge(username = null) {
+    const form = new FormData();
+    if (username) form.append("username", username);
+    const response = await fetch("/voice/challenge", {method: "POST", body: form});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not get a spoken challenge.");
+    return result;
+  },
+
+  async verify(audioBlob, challengeId, username = null) {
     const formData = new FormData();
     formData.append("audio", audioBlob, "verification.wav");
+    formData.append("challenge_id", challengeId);
     if (username) {
       formData.append("username", username);
     }

@@ -1,0 +1,37 @@
+{
+  "cnn_checkpoint_sha256": "2521a7594091907791bf35a4331e4320c095fa95498c9f6e1f31cb70222a462f",
+  "models": {
+    "resemblyzer": {
+      "method": "Sequential multipart HTTP over loopback to a warmed Flask app, temporary SQLite and test-only rate limiting disabled. Timing starts with WAV bytes in memory and ends after reading the JSON decision.",
+      "model": "resemblyzer",
+      "threshold": 0.7575750946998596,
+      "split": "test",
+      "seed": 42,
+      "probes_per_speaker": 10,
+      "requests": 50,
+      "accepted": 35,
+      "median_ms": 36.47649999948044,
+      "p95_ms": 82.70658500059649,
+      "python": "3.12.10",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "torch": "2.15.0+cpu",
+      "torch_threads": 3
+    },
+    "cnn": {
+      "method": "Sequential multipart HTTP over loopback to a warmed Flask app, temporary SQLite and test-only rate limiting disabled. Timing starts with WAV bytes in memory and ends after reading the JSON decision.",
+      "model": "cnn",
+      "threshold": 0.9689849019050598,
+      "split": "test",
+      "seed": 42,
+      "probes_per_speaker": 10,
+      "requests": 50,
+      "accepted": 9,
+      "median_ms": 42.637449999347155,
+      "p95_ms": 103.90165500075442,
+      "python": "3.12.10",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "torch": "2.15.0+cpu",
+      "torch_threads": 3
+    }
+  }
+}

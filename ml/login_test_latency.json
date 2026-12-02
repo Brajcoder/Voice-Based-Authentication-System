@@ -1,0 +1,16 @@
+{
+  "method": "Sequential multipart HTTP over loopback to a warmed Flask app, temporary SQLite and test-only rate limiting disabled. Timing starts with WAV bytes in memory and ends after reading the JSON decision.",
+  "model": "resemblyzer",
+  "threshold": 0.6993,
+  "split": "test",
+  "seed": 42,
+  "probes_per_speaker": 10,
+  "requests": 50,
+  "accepted": 47,
+  "median_ms": 37.443549999807146,
+  "p95_ms": 90.78675999944603,
+  "python": "3.12.10",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "torch": "2.15.0+cpu",
+  "torch_threads": 3
+}

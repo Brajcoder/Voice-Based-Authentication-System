@@ -1,0 +1,342 @@
+{
+  "split": "development",
+  "seed": 42,
+  "cnn_checkpoint_sha256": "2521a7594091907791bf35a4331e4320c095fa95498c9f6e1f31cb70222a462f",
+  "source": "login_development.json",
+  "snr_db": [
+    20,
+    10,
+    0
+  ],
+  "protocol": "Unmodified enrollment. The probe waveform receives added noise before silence trimming and normalization. SNR uses whole-clip RMS. The same noise realization is scaled to each SNR and shared by both models.",
+  "steady": "Synthetic white noise passed through a 1.2 kHz second-order Butterworth low-pass filter.",
+  "babble": "Four distinct training speakers per probe, with equal-RMS source segments.",
+  "probe_counts": {
+    "id10271": 70,
+    "id10274": 43,
+    "id10277": 61,
+    "id10285": 88,
+    "id10287": 44,
+    "id10293": 179,
+    "id10304": 158
+  },
+  "genuine_trials_per_condition": 643,
+  "impostor_trials_per_condition": 3858,
+  "conditions": {
+    "original": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 286,
+          "false_accepts": 36,
+          "true_rejects": 3822,
+          "false_rejects": 357,
+          "false_accept_rate": 0.00933125972006221,
+          "false_reject_rate": 0.5552099533437014,
+          "accuracy": 0.9126860697622751,
+          "precision": 0.8881987577639752,
+          "recall": 0.4447900466562986,
+          "f1": 0.5927461139896373
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 526,
+          "false_accepts": 336,
+          "true_rejects": 3522,
+          "false_rejects": 117,
+          "false_accept_rate": 0.08709175738724728,
+          "false_reject_rate": 0.18195956454121306,
+          "accuracy": 0.8993556987336148,
+          "precision": 0.6102088167053364,
+          "recall": 0.8180404354587869,
+          "f1": 0.6990033222591362
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 63,
+          "false_accepts": 38,
+          "true_rejects": 3820,
+          "false_rejects": 580,
+          "false_accept_rate": 0.009849663037843442,
+          "false_reject_rate": 0.9020217729393468,
+          "accuracy": 0.862697178404799,
+          "precision": 0.6237623762376238,
+          "recall": 0.09797822706065319,
+          "f1": 0.1693548387096774
+        }
+      }
+    },
+    "steady_20dB": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 313,
+          "false_accepts": 28,
+          "true_rejects": 3830,
+          "false_rejects": 330,
+          "false_accept_rate": 0.007257646448937273,
+          "false_reject_rate": 0.5132192846034215,
+          "accuracy": 0.9204621195289936,
+          "precision": 0.9178885630498533,
+          "recall": 0.4867807153965785,
+          "f1": 0.6361788617886179
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 524,
+          "false_accepts": 266,
+          "true_rejects": 3592,
+          "false_rejects": 119,
+          "false_accept_rate": 0.06894764126490409,
+          "false_reject_rate": 0.18506998444790046,
+          "accuracy": 0.9144634525660964,
+          "precision": 0.6632911392405063,
+          "recall": 0.8149300155520995,
+          "f1": 0.7313328681088626
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 13,
+          "false_accepts": 10,
+          "true_rejects": 3848,
+          "false_rejects": 630,
+          "false_accept_rate": 0.002592016588906169,
+          "false_reject_rate": 0.9797822706065319,
+          "accuracy": 0.8578093756942902,
+          "precision": 0.5652173913043478,
+          "recall": 0.02021772939346812,
+          "f1": 0.03903903903903904
+        }
+      }
+    },
+    "steady_10dB": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 212,
+          "false_accepts": 11,
+          "true_rejects": 3847,
+          "false_rejects": 431,
+          "false_accept_rate": 0.002851218247796786,
+          "false_reject_rate": 0.6702954898911353,
+          "accuracy": 0.9017996000888692,
+          "precision": 0.9506726457399103,
+          "recall": 0.3297045101088647,
+          "f1": 0.4896073903002309
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 443,
+          "false_accepts": 194,
+          "true_rejects": 3664,
+          "false_rejects": 200,
+          "false_accept_rate": 0.05028512182477968,
+          "false_reject_rate": 0.3110419906687403,
+          "accuracy": 0.9124638969117974,
+          "precision": 0.695447409733124,
+          "recall": 0.6889580093312597,
+          "f1": 0.6921875
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 0,
+          "false_accepts": 6,
+          "true_rejects": 3852,
+          "false_rejects": 643,
+          "false_accept_rate": 0.0015552099533437014,
+          "false_reject_rate": 1.0,
+          "accuracy": 0.8558098200399911,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    "steady_0dB": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 1,
+          "false_accepts": 0,
+          "true_rejects": 3858,
+          "false_rejects": 642,
+          "false_accept_rate": 0.0,
+          "false_reject_rate": 0.9984447900466563,
+          "accuracy": 0.8573650299933349,
+          "precision": 1.0,
+          "recall": 0.0015552099533437014,
+          "f1": 0.003105590062111801
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 26,
+          "false_accepts": 2,
+          "true_rejects": 3856,
+          "false_rejects": 617,
+          "false_accept_rate": 0.0005184033177812338,
+          "false_reject_rate": 0.9595645412130638,
+          "accuracy": 0.8624750055543212,
+          "precision": 0.9285714285714286,
+          "recall": 0.04043545878693624,
+          "f1": 0.07749627421758569
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 0,
+          "false_accepts": 0,
+          "true_rejects": 3858,
+          "false_rejects": 643,
+          "false_accept_rate": 0.0,
+          "false_reject_rate": 1.0,
+          "accuracy": 0.8571428571428571,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    },
+    "babble_20dB": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 328,
+          "false_accepts": 46,
+          "true_rejects": 3812,
+          "false_rejects": 315,
+          "false_accept_rate": 0.011923276308968377,
+          "false_reject_rate": 0.48989113530326595,
+          "accuracy": 0.9197956009775605,
+          "precision": 0.8770053475935828,
+          "recall": 0.5101088646967341,
+          "f1": 0.6450344149459194
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 538,
+          "false_accepts": 336,
+          "true_rejects": 3522,
+          "false_rejects": 105,
+          "false_accept_rate": 0.08709175738724728,
+          "false_reject_rate": 0.16329704510108864,
+          "accuracy": 0.9020217729393468,
+          "precision": 0.6155606407322655,
+          "recall": 0.8367029548989113,
+          "f1": 0.7092946605141727
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 40,
+          "false_accepts": 38,
+          "true_rejects": 3820,
+          "false_rejects": 603,
+          "false_accept_rate": 0.009849663037843442,
+          "false_reject_rate": 0.937791601866252,
+          "accuracy": 0.8575872028438125,
+          "precision": 0.5128205128205128,
+          "recall": 0.06220839813374806,
+          "f1": 0.11095700416088766
+        }
+      }
+    },
+    "babble_10dB": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 303,
+          "false_accepts": 94,
+          "true_rejects": 3764,
+          "false_rejects": 340,
+          "false_accept_rate": 0.02436495593571799,
+          "false_reject_rate": 0.5287713841368584,
+          "accuracy": 0.9035769828926905,
+          "precision": 0.7632241813602015,
+          "recall": 0.4712286158631415,
+          "f1": 0.5826923076923077
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 528,
+          "false_accepts": 519,
+          "true_rejects": 3339,
+          "false_rejects": 115,
+          "false_accept_rate": 0.13452566096423016,
+          "false_reject_rate": 0.17884914463452567,
+          "accuracy": 0.8591424127971562,
+          "precision": 0.504297994269341,
+          "recall": 0.8211508553654744,
+          "f1": 0.6248520710059171
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 15,
+          "false_accepts": 35,
+          "true_rejects": 3823,
+          "false_rejects": 628,
+          "false_accept_rate": 0.009072058061171591,
+          "false_reject_rate": 0.9766718506998445,
+          "accuracy": 0.8526994001333037,
+          "precision": 0.3,
+          "recall": 0.02332814930015552,
+          "f1": 0.04329004329004329
+        }
+      }
+    },
+    "babble_0dB": {
+      "resemblyzer": {
+        "calibrated": {
+          "threshold": 0.7575750946998596,
+          "true_accepts": 56,
+          "false_accepts": 60,
+          "true_rejects": 3798,
+          "false_rejects": 587,
+          "false_accept_rate": 0.015552099533437015,
+          "false_reject_rate": 0.9129082426127527,
+          "accuracy": 0.8562541657409465,
+          "precision": 0.4827586206896552,
+          "recall": 0.08709175738724728,
+          "f1": 0.14756258234519104
+        },
+        "app_threshold": {
+          "threshold": 0.6993,
+          "true_accepts": 318,
+          "false_accepts": 602,
+          "true_rejects": 3256,
+          "false_rejects": 325,
+          "false_accept_rate": 0.15603939865215138,
+          "false_reject_rate": 0.505443234836703,
+          "accuracy": 0.7940457676071984,
+          "precision": 0.3456521739130435,
+          "recall": 0.49455676516329705,
+          "f1": 0.4069097888675624
+        }
+      },
+      "cnn": {
+        "calibrated": {
+          "threshold": 0.9689849019050598,
+          "true_accepts": 6,
+          "false_accepts": 66,
+          "true_rejects": 3792,
+          "false_rejects": 637,
+          "false_accept_rate": 0.017107309486780714,
+          "false_reject_rate": 0.9906687402799378,
+          "accuracy": 0.8438124861141968,
+          "precision": 0.08333333333333333,
+          "recall": 0.00933125972006221,
+          "f1": 0.016783216783216783
+        }
+      }
+    }
+  }
+}

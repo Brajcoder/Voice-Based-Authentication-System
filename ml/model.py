@@ -122,7 +122,7 @@ def get_voice_encoder() -> VoiceEncoder:
     return _VOICE_ENCODER_INSTANCE
 
 
-def extract_embedding_cnn(audio_input, sr: int = 16000) -> np.ndarray:
+def extract_embedding_cnn(audio_input, sr: int = 16000, *, model: VoiceEmbeddingCNN | None = None) -> np.ndarray:
     """
     Extract a normalized 128-dimensional speaker embedding using the trained VoiceEmbeddingCNN.
     Accepts file path (str), file-like object, or 1D float32 numpy array.
@@ -147,7 +147,8 @@ def extract_embedding_cnn(audio_input, sr: int = 16000) -> np.ndarray:
     tensor_input = np.stack([mfcc, delta, delta2], axis=0)  # (3, 40, T)
     x = torch.from_numpy(tensor_input).unsqueeze(0).float()
 
-    model = get_model()
+    if model is None:
+        model = get_model()
     with torch.no_grad():
         cnn_out = model(x)
 

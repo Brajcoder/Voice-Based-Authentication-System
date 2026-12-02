@@ -113,11 +113,11 @@
           2. Live Biometric Verification Test
         </h3>
         <p style="font-size: 14px; color: var(--text-muted); line-height: 1.5;">
-          Test your enrolled voice model. Speak the passphrase to calculate similarity against your enrolled template.
+          Read the six digits in English to verify your enrolled voice.
         </p>
 
-        <div class="phrase-card">
-          Verification Test: Speak the same passphrase
+        <div class="phrase-card" aria-live="polite" id="verify-phrase">
+          Click the microphone to get six digits to read aloud.
         </div>
 
         <div class="recorder-box">
@@ -257,7 +257,7 @@
 
       const saveBtn = document.getElementById('btn-save-enroll');
       saveBtn.disabled = true;
-      saveBtn.textContent = "Processing audio & extracting CNN embedding...";
+      saveBtn.textContent = "Saving voice sample...";
 
       try {
         const result = await VoiceAuthAPI.enroll(enrollBlob);
@@ -280,6 +280,7 @@
     // ---------------- Verification Logic ----------------
     let verifyRecorder = null;
     let verifyBlob = null;
+    let verifyChallenge = null;
     let verifyTimer = null;
     let verifySeconds = 0;
 
@@ -288,7 +289,15 @@
       const btn = document.getElementById('record-btn-verify');
 
       if (!verifyRecorder || !verifyRecorder.isRecording) {
+        btn.disabled = true;
+        verifyBlob = null;
+        verifyChallenge = null;
+        document.getElementById('btn-run-verify').style.display = 'none';
+        document.getElementById('audio-preview-verify').style.display = 'none';
+        document.getElementById('test-score-box').style.display = 'none';
         try {
+          verifyChallenge = await VoiceAuthAPI.challenge();
+          document.getElementById('verify-phrase').textContent = verifyChallenge.phrase;
           verifyRecorder = new VoiceRecorder({
             sampleRate: 16000,
             onVisualizerTick: drawVerifyVisualizer,
@@ -308,13 +317,16 @@
           document.getElementById('timer-verify').textContent = "00:00";
           verifyTimer = setInterval(() => {
             verifySeconds++;
+            if (verifySeconds >= 12) { toggleVerifyRecording(); return; }
             const mins = String(Math.floor(verifySeconds / 60)).padStart(2, '0');
             const secs = String(verifySeconds % 60).padStart(2, '0');
             document.getElementById('timer-verify').textContent = `${mins}:${secs}`;
           }, 1000);
 
         } catch (err) {
-          showDashAlert("Microphone error: " + err.message);
+          showDashAlert(err.message);
+        } finally {
+          btn.disabled = false;
         }
       } else {
         clearInterval(verifyTimer);
@@ -332,24 +344,25 @@
 
     async function submitVerification() {
       clearDashAlert();
-      if (!verifyBlob) {
+      if (!verifyBlob || !verifyChallenge) {
         showDashAlert("Please record a test audio sample first.");
         return;
       }
 
       const verifyBtn = document.getElementById('btn-run-verify');
       verifyBtn.disabled = true;
+      document.getElementById('record-btn-verify').disabled = true;
       verifyBtn.textContent = "Calculating cosine similarity...";
 
       try {
-        const result = await VoiceAuthAPI.verify(verifyBlob);
+        const result = await VoiceAuthAPI.verify(verifyBlob, verifyChallenge.challenge_id);
 
         const scoreBox = document.getElementById('test-score-box');
         const scoreBar = document.getElementById('test-score-bar');
         const scoreText = document.getElementById('test-score-text');
         const resultMsg = document.getElementById('test-result-msg');
 
-        scoreBox.style.display = 'block';
+        scoreBox.style.display = result.success ? 'block' : 'none';
         scoreBar.style.width = `${result.percentage || 0}%`;
         scoreText.textContent = `${result.percentage || 0}% (Cosine: ${result.score || 0})`;
 
@@ -365,6 +378,11 @@
       } catch (err) {
         showDashAlert("Verification request failed: " + err.message);
       } finally {
+        verifyChallenge = null;
+        verifyBlob = null;
+        verifyBtn.style.display = 'none';
+        document.getElementById('record-btn-verify').disabled = false;
+        document.getElementById('verify-phrase').textContent = "Click the microphone for a new challenge.";
         verifyBtn.disabled = false;
         verifyBtn.textContent = "Verify Voice Match";
       }
