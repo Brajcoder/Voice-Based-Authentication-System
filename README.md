@@ -108,12 +108,13 @@ While the system demonstrates strong verification metrics (3.00% EER), practical
   - Users can enroll up to **3 distinct voice samples** to capture intra-speaker acoustic variation (pitch, morning vs. evening voice, microphone distance).
   - When a 4th sample is recorded, the system automatically replaces the oldest sample in a FIFO ring buffer.
   - Verification evaluates the test utterance against all enrolled templates and selects the **maximum cosine similarity score**.
-- **Brute-Force Account Lockout:**
-  - Tracks consecutive failed voice verification attempts (`voice_fail_count`).
-  - After **5 consecutive failed attempts**, voice login for that account is locked for **15 minutes** (`voice_locked_until`).
-  - Requests during the lockout period are rejected before audio processing with HTTP `403` and the exact minutes remaining.
-  - A successful verification immediately resets the failure counter to `0`.
+- **Voice Verification Lockout:**
+  - Tracks consecutive failed verification tests by the authenticated account (`voice_fail_count`).
+  - After **5 consecutive failed dashboard tests**, further dashboard tests are locked for **15 minutes** (`voice_locked_until`).
+  - Anonymous voice login attempts do not change account-wide failure counters, preventing callers from locking out another user's account.
+  - A successful verification resets the failure counter to `0`.
 - **IP-Based Rate Limiting:**
+  - `POST /login`: Capped at **5 requests per minute** per IP address.
   - `POST /voice/verify`: Capped at **5 requests per minute** per IP address.
   - `POST /voice/enroll`: Capped at **10 requests per minute** per IP address.
   - Exceeding the rate limit returns a standard HTTP `429` JSON response:

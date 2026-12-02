@@ -149,20 +149,22 @@ def verify():
     if not user:
         return jsonify({
             "success": False,
-            "error": "User not found.",
-        }), 404
+            "error": "Voice verification could not be completed. Check the username and enrollment.",
+        }), 401
 
-    # Before processing audio check if the user is locked
-    lock_status = is_voice_locked(user["id"])
-    if lock_status:
-        mins = lock_status.remaining_minutes
-        minute_str = f"{mins} minute{'s' if mins != 1 else ''}"
-        return jsonify({
-            "success": False,
-            "error": f"Voice login is locked due to too many failed attempts. Try again in {minute_str}.",
-            "locked": True,
-            "remaining_minutes": mins,
-        }), 403
+    # Account-wide failure counters must not let anonymous callers lock out
+    # the account owner. Keep the lockout check for authenticated dashboard tests.
+    if not is_login_attempt:
+        lock_status = is_voice_locked(user["id"])
+        if lock_status:
+            mins = lock_status.remaining_minutes
+            minute_str = f"{mins} minute{'s' if mins != 1 else ''}"
+            return jsonify({
+                "success": False,
+                "error": f"Voice verification is temporarily locked. Try again in {minute_str}.",
+                "locked": True,
+                "remaining_minutes": mins,
+            }), 403
 
     has_embeddings = bool(
         ("voice_embeddings_list" in user.keys() and user["voice_embeddings_list"])
@@ -171,8 +173,8 @@ def verify():
     if not user["is_enrolled"] or not has_embeddings:
         return jsonify({
             "success": False,
-            "error": "No voice signature enrolled for this user. Please enroll first.",
-        }), 400
+            "error": "Voice verification could not be completed. Check the username and enrollment.",
+        }), 401
 
     try:
         audio_data = _get_audio_from_request()
@@ -222,16 +224,22 @@ def verify():
             is_locked = False
             remaining_mins = 0
         else:
-            # On a failed match increment the counter
-            fail_result = increment_voice_fail(user["id"])
-            is_locked = fail_result.locked
-            remaining_mins = fail_result.remaining_minutes
-            if is_locked:
-                minute_str = f"{remaining_mins} minute{'s' if remaining_mins != 1 else ''}"
-                msg = f"Voice verification failed. Maximum attempts exceeded. Voice login is locked for {minute_str}."
+            # Anonymous login attempts are limited by IP, not by a shared
+            # account counter, so an attacker cannot lock out another user.
+            if is_login_attempt:
+                is_locked = False
+                remaining_mins = 0
+                msg = "Voice verification failed. Speaker does not match enrolled profile."
             else:
-                attempts_left = max(0, 5 - fail_result.count)
-                msg = f"Voice verification failed. Speaker does not match enrolled profile. ({attempts_left} attempt{'s' if attempts_left != 1 else ''} remaining before lock)"
+                fail_result = increment_voice_fail(user["id"])
+                is_locked = fail_result.locked
+                remaining_mins = fail_result.remaining_minutes
+                if is_locked:
+                    minute_str = f"{remaining_mins} minute{'s' if remaining_mins != 1 else ''}"
+                    msg = f"Voice verification failed. Maximum attempts exceeded. Verification is locked for {minute_str}."
+                else:
+                    attempts_left = max(0, 5 - fail_result.count)
+                    msg = f"Voice verification failed. Speaker does not match enrolled profile. ({attempts_left} attempt{'s' if attempts_left != 1 else ''} remaining before lock)"
 
         return jsonify({
             "success": True,
@@ -264,13 +272,10 @@ def reset():
 
 
 @voice_bp.route("/status", methods=["GET"])
+@login_required
 def status():
-    """Get enrollment status for current user or specified username."""
-    if "user_id" in session:
-        user = get_user_by_id(session["user_id"])
-    else:
-        username = request.args.get("username", "").strip()
-        user = get_user_by_username(username) if username else None
+    """Get enrollment status for the currently authenticated user."""
+    user = get_user_by_id(session["user_id"])
 
     if not user:
         return jsonify({"enrolled": False, "user_found": False})
