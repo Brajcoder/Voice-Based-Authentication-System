@@ -3,14 +3,14 @@ Training script for Voice-Based Authentication System.
 Trains the VoiceEmbeddingCNN backbone on speaker identification using VoxCeleb dataset.
 """
 
-import os
+import argparse
+from pathlib import Path
 import sys
 
 # Ensure immediate unbuffered output in terminal and logs
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
-import glob
 import time
 import numpy as np
 import soundfile as sf
@@ -20,15 +20,9 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from ml.model import VoiceEmbeddingCNN
 from ml.dataset import VoxCelebDataset
+from ml.speaker_splits import DATASET_PATH, recordings_for_split
 
 # ----------------- Configuration -----------------
-DATASET_PATH = r"D:\vox1_test_wav\wav"
-if not os.path.exists(DATASET_PATH):
-    # Fallback if unzipped directly without wav subfolder
-    alt_path = r"D:\vox1_test_wav"
-    if os.path.exists(alt_path):
-        DATASET_PATH = alt_path
-
 max_speakers = 35
 samples_per_speaker = 80
 
@@ -100,31 +94,9 @@ def prepare_dataset(dataset_path: str, max_spk: int, max_samples: int):
     print(f" Target configuration: max_speakers={max_spk}, samples_per_speaker={max_samples}")
     print("=" * 65)
 
-    if not os.path.exists(dataset_path):
-        raise FileNotFoundError(f"Dataset path not found: {dataset_path}")
-
-    # Discover speaker directories
-    all_subdirs = [
-        d for d in os.listdir(dataset_path)
-        if os.path.isdir(os.path.join(dataset_path, d))
-    ]
-    all_subdirs.sort()
-    selected_speakers = all_subdirs[:max_spk]
-    num_classes = len(selected_speakers)
-
-    print(f" Found {len(all_subdirs)} total speakers. Selected first {num_classes} speakers.")
-
-    file_list = []
-    labels_list = []
-
-    for spk_idx, spk_id in enumerate(selected_speakers):
-        spk_dir = os.path.join(dataset_path, spk_id)
-        wav_files = glob.glob(os.path.join(spk_dir, "**", "*.wav"), recursive=True)
-        wav_files.sort()
-        chosen = wav_files[:max_samples]
-        for f in chosen:
-            file_list.append(f)
-            labels_list.append(spk_idx)
+    items, num_classes = recordings_for_split(dataset_path, "train", max_spk, max_samples)
+    file_list, labels_list = zip(*items)
+    print(f" Selected {num_classes} speakers from the training split.")
 
     total_samples = len(file_list)
     print(f" Total audio files to load: {total_samples}")
@@ -141,13 +113,14 @@ def prepare_dataset(dataset_path: str, max_spk: int, max_samples: int):
     features_array = np.stack(feature_list, axis=0)  # Shape: (N, 3, 40, target_frames)
     labels_array = np.array(labels_list, dtype=np.int64)
 
-    # Shuffle and train/val split (85% train, 15% val)
-    indices = np.arange(total_samples)
-    np.random.seed(42)
-    np.random.shuffle(indices)
-
-    split = int(0.85 * total_samples)
-    train_idx, val_idx = indices[:split], indices[split:]
+    # Hold out recordings within each training class for checkpoint selection.
+    rng = np.random.default_rng(42)
+    train_idx, val_idx = [], []
+    for label in range(num_classes):
+        indices = rng.permutation(np.flatnonzero(labels_array == label))
+        validation_count = max(1, round(0.15 * len(indices)))
+        val_idx.extend(indices[:validation_count])
+        train_idx.extend(indices[validation_count:])
 
     # Train dataset with noise data augmentation; Val dataset without augmentation
     train_ds = VoxCelebDataset(features_array[train_idx], labels_array[train_idx], augment=True)
@@ -158,6 +131,11 @@ def prepare_dataset(dataset_path: str, max_spk: int, max_samples: int):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Train the VoxCeleb speaker identification CNN.")
+    parser.add_argument("--output", type=Path, default=Path(__file__).with_name("model_weights.pth"),
+                        help="File for the backbone with the best validation accuracy")
+    args = parser.parse_args()
+    np.random.seed(42)  # Seed the feature noise added by VoxCelebDataset.
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
@@ -174,8 +152,8 @@ def main():
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-4)
 
-    best_val_acc = 0.0
-    output_weights_path = os.path.join(os.path.dirname(__file__), "model_weights.pth")
+    best_val_acc = -1.0
+    output_weights_path = args.output
 
     print("=" * 65)
     print(" Starting CNN Speaker Identification Training")

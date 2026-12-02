@@ -1,8 +1,21 @@
 # 🎙️ Voice-Based Authentication System
 
-A production-ready biometric voice authentication platform built with **Flask**, **Resemblyzer (Deep Voice d-vectors)**, **PyTorch CNNs**, **Librosa**, and **SQLite**. 
+A voice authentication prototype built with **Flask**, **Resemblyzer**, **PyTorch**, **Librosa**, and **SQLite**.
 
-The system enables secure, passwordless authentication using acoustic speaker characteristics, featuring multi-sample enrollment (up to 3 templates per user), maximum cosine similarity matching, rate limiting, and automated brute-force account lockout protection.
+Each user can enroll up to three voice samples. For voice login, the app asks the user to read six randomly chosen English digits. PocketSphinx checks the words locally on the server. Resemblyzer then compares the same recording with the enrolled samples. Login requires both an exact phrase match and a maximum cosine similarity of at least `0.7575750946998596`. The project also includes a custom CNN trained on VoxCeleb for comparison.
+
+## Login model selection
+
+We selected **Resemblyzer** for the prototype. On the five held-out speakers, it accepted 533 of 666 genuine attempts at its calibrated threshold. The retrained CNN accepted 131. Both exceeded the 1% false-accept target on the 2,664 impostor attempts.
+
+| At each model's development-calibrated threshold | Resemblyzer | Retrained CNN |
+| --- | ---: | ---: |
+| Genuine acceptance on original recordings | 80.03% | 19.67% |
+| False acceptance on original recordings | 2.14% | 1.35% |
+| Genuine acceptance with four background voices at 10 dB | 68.47% | 10.96% |
+| Local login latency, median / 95th percentile | 36.5 / 82.7 ms | 42.6 / 103.9 ms |
+
+The accuracy figures measure speaker matching. The timing comparison used 50 original recordings and a warmed local Flask server before the spoken challenge was added. At the earlier threshold of `0.6993`, the speaker check accepted 97.75% of genuine attempts and 10.77% of impostor attempts. The calibrated setting used by the app accepted 80.03% and 2.14%, respectively. Measuring complete login accuracy and latency requires users reading fresh challenges. [Held-out results](ml/login_test.json) · [Historical latency comparison](ml/login_model_latency.json)
 
 ---
 
@@ -30,7 +43,7 @@ flowchart TD
 
     subgraph Core ["Flask API Layer (app.py)"]
         AUTH_BP["Auth Blueprint (/auth)<br/>/register (bcrypt)<br/>/login<br/>/logout"]
-        VOICE_BP["Voice Blueprint (/voice)<br/>/enroll (FIFO buffer, max 3)<br/>/verify (Max cosine similarity)<br/>/reset & /status"]
+        VOICE_BP["Voice Blueprint (/voice)<br/>/enroll (up to 3 samples)<br/>/challenge and /verify<br/>/reset and /status"]
     end
 
     subgraph Pipeline ["Audio Preprocessing & ML Pipeline (ml/)"]
@@ -54,22 +67,24 @@ flowchart TD
     VOICE_BP --> LOCK
     LOCK -->|"If Locked (HTTP 403)"| UI
     LOCK -->|"If Allowed"| LOAD
-    LOAD --> CLEAN
+    LOAD -->|"Verification"| WORDS["Consume challenge and recognize six digits"]
+    WORDS -->|"Phrase matches"| CLEAN
+    LOAD -->|"Enrollment"| CLEAN
     CLEAN --> MODELS
     MODELS --> RESEMBLY
     MODELS -. Alternative .-> CNN
     RESEMBLY -->|"Enrolled Templates"| USERS
     RESEMBLY -->|"Verification Vector"| SIM_ENGINE["Similarity Engine<br/>max(cos_sim(test, enrolled_i))"]
     USERS -->|"Enrolled Templates (Up to 3)"| SIM_ENGINE
-    SIM_ENGINE -->|"Score >= 0.6993 (Match)"| SUCCESS["Match Confirmed (Reset Fail Count)"]
-    SIM_ENGINE -->|"Score < 0.6993 (No Match)"| FAIL["Match Failed (Increment Fail Count)"]
+    SIM_ENGINE -->|"At or above calibrated cutoff"| SUCCESS["Match confirmed"]
+    SIM_ENGINE -->|"Below calibrated cutoff"| FAIL["Match failed"]
     SUCCESS --> VOICE_BP
     FAIL --> VOICE_BP
 ```
 
 ---
 
-## 📊 Biometric Performance & EER Benchmark
+## 📊 Historical single-pair benchmark
 
 The speaker verification models were benchmarked on genuine and impostor speech pairs extracted from the **VoxCeleb1** test dataset across **7,140 pairwise comparisons** (20 speakers, 6 utterances each):
 
@@ -79,7 +94,7 @@ The speaker verification models were benchmarked on genuine and impostor speech 
 | :--- | :---: | :---: | :--- |
 | **Equal Error Rate (EER)** | **`3.00%`** | `10.33%` | **Resemblyzer** achieves **71% lower error rate** |
 | **Area Under ROC (AUC-ROC)** | **`0.9961`** | `0.9519` | Near-perfect discrimination ($\approx 1.0$) |
-| **Optimal EER Threshold** | **`0.6993`** ($\approx 0.70$) | `0.9451` | Default production verification threshold |
+| **Optimal EER Threshold** | **`0.6993`** ($\approx 0.70$) | `0.9451` | Estimated separately for each encoder on single pairs |
 | **Mean Genuine Score** | `0.8671` | `0.9673` | Average similarity for same-speaker pairs |
 | **Mean Impostor Score** | `0.5807` | `0.8885` | Average similarity for different-speaker pairs |
 | **Separation Margin** | **`+0.2864`** | `+0.0788` | **$3.6\times$ wider safety margin** between genuine and impostors |
@@ -88,7 +103,7 @@ The speaker verification models were benchmarked on genuine and impostor speech 
 | **Duration Invariance** | Pretrained LSTM | Temporal Statistical Pooling | Both models handle variable-length speech |
 
 > [!TIP]
-> The production threshold is configured to `0.6993` in `voice.py`, which precisely matches the Equal Error Rate operating point where False Acceptance Rate (FAR) equals False Rejection Rate (FRR).
+> The single-pair threshold is retained as a historical comparison. The app uses the cutoff selected in the three-template development evaluation below.
 
 ---
 
@@ -96,13 +111,15 @@ The speaker verification models were benchmarked on genuine and impostor speech 
 
 While the system demonstrates strong verification metrics (3.00% EER), practical biometric deployments encounter edge cases:
 
-- **No Liveness Detection / Anti-Spoofing:** The current verification engine validates speaker acoustic identity but does not mitigate replay attacks (e.g. pre-recorded audio playback through a loudspeaker) or high-fidelity synthetic voice generation / deepfakes. Production hardening would incorporate challenge-response dynamic passphrases or spectral liveness classifiers.
+- **Replay and synthetic speech.** Each verification requires an unused challenge and audio matching its six digits. This limits reuse of completed requests and old fixed-passphrase recordings. Evidence of a live human, resistance to synthetic speech, and genuine-user completion rates still require separate evaluation.
 - **Single-Device Enrollment & Domain Shift:** Acoustic embeddings are sensitive to microphone frequency response curves. Voice profiles enrolled on a laptop built-in microphone may exhibit reduced similarity scores when verifying from a mobile phone or studio headset.
 - **Acoustic Noise Sensitivity:** While energy-based silence trimming and amplitude normalization mitigate moderate noise, high ambient background noise (low Signal-to-Noise Ratio) can distort mel-filterbank representations and increase the False Rejection Rate (FRR).
 
 ---
 
 ## 🛡️ Security Features
+
+- **One-time spoken challenges.** `POST /voice/challenge` issues a random six-digit phrase and an opaque ID. SQLite binds the challenge to the browser session and the account being verified. A new challenge replaces the previous one in that session. Each expires after 90 seconds. The server consumes a valid ID atomically on submission, including when the audio fails. Missing or expired challenges require a new recording. A recognizer failure denies verification.
 
 - **Multi-Sample Enrollment (FIFO Buffer):**
   - Users can enroll up to **3 distinct voice samples** to capture intra-speaker acoustic variation (pitch, morning vs. evening voice, microphone distance).
@@ -167,7 +184,7 @@ pip install -r requirements.txt
 ```
 
 > [!NOTE]
-> On Windows, `webrtcvad-wheels` is included in `requirements.txt` to avoid requiring Microsoft C++ Build Tools during compilation.
+> Use Python 3.11 for the Render build. On Windows, building Resemblyzer's `webrtcvad` dependency from source requires Microsoft C++ Build Tools.
 
 ### 5. Set Environment Variables & Launch
 
@@ -203,7 +220,7 @@ http://127.0.0.1:5000
 ### 1. User Registration
 1. Navigate to `http://127.0.0.1:5000/register`.
 2. Enter a unique username and password.
-3. Upon registration, you will be redirected to the login page.
+3. Upon registration, the dashboard opens so you can enroll your voice.
 
 ### 2. Multi-Sample Voice Enrollment
 1. Log in with your username and password to access the **Dashboard**.
@@ -213,8 +230,11 @@ http://127.0.0.1:5000
 5. Repeat up to 3 times to store multiple acoustic representations for optimal verification accuracy.
 
 ### 3. Biometric Verification & Voice Login
-- **Dashboard Verification Test:** Authenticated users can test their voice in real-time from the dashboard and inspect the cosine similarity score, match percentage, and decision threshold.
-- **Passwordless Voice Login:** From the login screen, switch to the **Login with Voice** tab, enter your username, record your voice, and authenticate without entering a password.
+1. Open **Voice Login** and enter your enrolled username, or open the verification card on the dashboard.
+2. Click the microphone, allow microphone access, and read the six displayed digits in English, in order. Click the microphone again to stop. The browser also stops after 12 seconds.
+3. Submit the recording within 90 seconds. For another attempt, click the microphone again to receive new digits. Previously enrolled accounts can use their existing samples.
+
+API clients use the same HTTP session for both POSTs. Send `username` when requesting a login challenge, then send `username`, the returned `challenge_id`, and the WAV file in the `audio` multipart field to `/voice/verify`. Dashboard requests use the signed-in account. The server accepts 1–15 seconds of audio and reads the words from the waveform. Install the offline recognizer with the other dependencies using `python -m pip install -r requirements.txt`. Run challenge regression tests with `python -m unittest discover -s tests -v`.
 
 ---
 
@@ -222,14 +242,16 @@ http://127.0.0.1:5000
 
 ### Evaluate Models on VoxCeleb1
 
-To reproduce the EER benchmark and compare Resemblyzer against the PyTorch CNN:
+The project split in `ml/voxceleb1_splits.json` assigns 28 VoxCeleb1 speakers to training, seven to development, and five to final testing. The training script holds out recordings from each training speaker to select a checkpoint. Set `VOXCELEB_WAV_DIR` to the folder containing the speaker IDs if your files are outside `Data/vox1_test_wav/wav`.
+
+The earlier 7,140-pair benchmark and original CNN checkpoint predate this split. Train a fresh CNN on the training group before comparing it on the development group. Reserve `--split test` for the final evaluation after model and threshold selection.
 
 ```bash
 # Evaluate Resemblyzer d-vector
-python -m ml.evaluate
+python -m ml.evaluate --model resemblyzer --split development
 
 # Evaluate PyTorch VoiceEmbeddingCNN
-python -m ml.evaluate --model cnn
+python -m ml.evaluate --model cnn --cnn-weights ml/model_weights_speaker_split.pth
 ```
 
 ### Train Custom VoiceEmbeddingCNN
@@ -237,10 +259,48 @@ python -m ml.evaluate --model cnn
 To retrain the PyTorch CNN on speaker identification using CrossEntropyLoss and the Adam optimizer:
 
 ```bash
-python -m ml.train
+python -m ml.train --output ml/model_weights_speaker_split.pth
 ```
 
+The 30-epoch run used 1,764 training recordings and 310 validation recordings from the same 28 speaker classes. Epoch 26 produced the saved backbone with 73.87% validation identification accuracy (229 of 310). Verification of previously unseen speakers is a separate evaluation on the development split.
+
+### Three-template login on the development speakers
+
+Run `python -m ml.evaluate_login` to reproduce `ml/login_development.json`. Each of the seven speakers enrolled with three clips from one source video. The 643 probe clips came from different videos than their speaker's enrollment video. Each probe was scored against its own account and six other accounts, yielding 643 genuine and 3,858 impostor trials.
+
+| Model and operating point | Threshold (rounded) | Genuine acceptance | False acceptance |
+| --- | ---: | ---: | ---: |
+| Resemblyzer, historical threshold | 0.6993 | 81.80% | 8.71% |
+| Resemblyzer, current speaker cutoff | 0.757575 | 44.48% | 0.93% |
+| Retrained CNN, calibrated | 0.968985 | 9.80% | 0.98% |
+
+Calibration maximized genuine acceptance under a 1% observed false-acceptance cap. These rates describe the same seven speakers used to select the thresholds. The JSON file contains full-precision cutoffs for subsequent evaluation on the final speakers.
+
+### Login with added background noise
+
+Run `python -m ml.evaluate_noise` after calibration. It scores the same development recordings at the thresholds saved in `ml/login_development.json`. Each login clip is tested in its original form, then mixed with either steady, low-pass noise or four overlapping voices drawn from training speakers. Each mixture is tested at 20, 10, and 0 dB signal-to-noise ratio before the app trims silence and normalizes volume. At 0 dB the recording and the added background have equal average power. Enrollment always uses the original recordings. Full counts and error rates are saved in `ml/noise_development.json`.
+
+At the calibrated Resemblyzer threshold, 10 dB four-talker background increased false acceptance from 36 to 94 of 3,858 impostor trials (0.93% to 2.44%). With 0 dB steady noise, Resemblyzer accepted one of 643 genuine attempts and the CNN accepted zero. These measurements use digitally mixed VoxCeleb clips from seven development speakers.
+
+### Final evaluation on five held-out speakers
+
+`python -m ml.evaluate_noise --split test` applies the saved development thresholds to five separate speakers. In each of seven audio conditions, 666 clips produced 666 genuine attempts and 2,664 impostor attempts. Each account enrolled with three recordings from a separate video. Full results are in `ml/login_test.json`.
+
+| Original recordings | Accuracy | Precision | Recall | F1 | False accepts | False rejects |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Resemblyzer, historical threshold | 90.93% | 69.40% | 97.75% | 81.17% | 10.77% | 2.25% |
+| Resemblyzer, current speaker cutoff | 94.29% | 90.34% | 80.03% | 84.87% | 2.14% | 19.97% |
+| CNN, calibrated threshold | 82.85% | 78.44% | 19.67% | 31.45% | 1.35% | 80.33% |
+
+Both calibrated models exceeded the development target of 1% false accepts on the original test recordings. At 10 dB, calibrated Resemblyzer accepted 44.74% of genuine attempts with steady noise and 68.47% with four background talkers. At 0 dB steady noise, both calibrated models rejected every genuine attempt.
+
+The historical local timing at `0.6993` was 37.4 ms median and 90.8 ms at the 95th percentile before the phrase check. Details are in `ml/login_test_latency.json`. Today, `python -m ml.time_login` requests fresh challenges before uploading the unprompted test clips and writes `ml/challenge_login_latency.json`. The report counts phrase rejections and requests reaching speaker matching separately. Browser recording, challenge issuance, and Render latency are outside this measurement.
+
 ---
+
+## Spoken challenge check
+
+In the local challenge run, 46 of 50 unprompted clips were rejected for incorrect digits and four for audio validation. All 50 stopped before speaker matching. A user trial with prompted speech is needed to measure successful-login latency and the rate at which genuine users complete a challenge. [Local challenge results](ml/challenge_login_latency.json)
 
 ## 📁 Repository Structure
 

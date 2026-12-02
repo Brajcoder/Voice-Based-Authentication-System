@@ -4,7 +4,10 @@ Handles audio ingestion, ML embedding generation, cosine similarity scoring,
 and speaker verification thresholds.
 """
 
-from flask import Blueprint, request, jsonify, session
+import secrets
+
+import numpy as np
+from flask import Blueprint, current_app, request, jsonify, session
 from database import (
     get_user_by_id,
     get_user_by_username,
@@ -15,10 +18,13 @@ from database import (
     increment_voice_fail,
     reset_voice_fail,
     is_voice_locked,
+    store_challenge,
+    consume_challenge,
 )
 from auth import login_required
 from extensions import limiter
-from ml.preprocess import preprocess_audio
+from ml.preprocess import clean_audio, load_audio, preprocess_audio
+from ml.spoken_digits import DIGITS, recognize_digits
 from ml.model import (
     extract_embedding,
     compute_similarity,
@@ -28,8 +34,30 @@ from ml.model import (
 
 voice_bp = Blueprint("voice", __name__, url_prefix="/voice")
 
-# Voice matching threshold for cosine similarity with Resemblyzer d-vectors
-SIMILARITY_THRESHOLD = 0.6993
+# Best-of-three Resemblyzer cutoff selected on development speakers in ml/login_development.json.
+SIMILARITY_THRESHOLD = 0.7575750946998596
+
+
+def _challenge_subject():
+    if "user_id" in session:
+        return f"user/{session['user_id']}"
+    username = request.form.get("username", "").strip()
+    return f"login/{username}" if username else None
+
+
+@voice_bp.post("/challenge")
+@limiter.limit("10 per minute")
+def issue_challenge():
+    subject = _challenge_subject()
+    if not subject:
+        return jsonify(success=False, error="Enter your enrolled username first."), 400
+    owner = session.setdefault("voice_challenge_owner", secrets.token_urlsafe(24))
+    token = secrets.token_urlsafe(24)
+    phrase = " ".join(secrets.choice(DIGITS) for _ in range(6))
+    store_challenge(owner, subject, token, phrase, lifetime=90)
+    response = jsonify(challenge_id=token, phrase=phrase)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 def _get_audio_from_request():
     """Extract audio data from either multipart form upload or raw body."""
@@ -133,6 +161,11 @@ def verify():
     username = request.form.get("username", "").strip()
     is_login_attempt = False
 
+    owner, token = session.get("voice_challenge_owner"), request.form.get("challenge_id")
+    phrase = consume_challenge(owner, _challenge_subject(), token) if owner and token else None
+    if not phrase:
+        return jsonify(success=False, error="Start a new recording to get a fresh challenge."), 400
+
     if "user_id" in session:
         # Dashboard test mode
         user = get_user_by_id(session["user_id"])
@@ -180,7 +213,19 @@ def verify():
         audio_data = _get_audio_from_request()
 
         # Preprocess incoming test audio
-        cleaned_signal, sr = preprocess_audio(audio_data)
+        signal, sr = load_audio(audio_data)
+        if not sr <= len(signal) <= 15 * sr or not np.isfinite(signal).all():
+            return jsonify(success=False, reason="invalid_audio",
+                           error="Record between 1 and 15 seconds of speech."), 400
+        try:
+            spoken = recognize_digits(signal)
+        except Exception:
+            current_app.logger.exception("Spoken challenge recognizer failed")
+            return jsonify(success=False, error="Voice verification is temporarily unavailable."), 503
+        if spoken != phrase:
+            return jsonify(success=False, error="The digits did not match. Record a new challenge.",
+                           reason="phrase_mismatch"), 401
+        cleaned_signal = clean_audio(signal, sr=sr)
 
         # Extract embedding from test audio
         test_embedding = extract_embedding(cleaned_signal, sr=sr)
@@ -208,7 +253,6 @@ def verify():
         score = compute_similarity(stored_embeddings, test_embedding)
 
         # Map score [-1, 1] to human-friendly percentage [0, 100]
-        # For speech similarity, score >= 0.72 indicates high confidence match
         percentage = max(0.0, min(100.0, float((score + 1.0) / 2.0 * 100)))
 
         is_match = bool(score >= SIMILARITY_THRESHOLD)

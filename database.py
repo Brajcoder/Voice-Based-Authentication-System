@@ -8,6 +8,7 @@ import os
 import io
 import pickle
 import math
+import time
 from datetime import datetime, timezone, timedelta
 import numpy as np
 from flask import g, current_app
@@ -70,6 +71,9 @@ def init_db(app=None):
         );
         """
     )
+    db.execute("""CREATE TABLE IF NOT EXISTS voice_challenges (
+        owner TEXT PRIMARY KEY, subject TEXT NOT NULL, token TEXT NOT NULL,
+        phrase TEXT NOT NULL, expires_at INTEGER NOT NULL)""")
     # Check if new columns exist (for migration of existing databases)
     cursor.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cursor.fetchall()]
@@ -85,6 +89,29 @@ def init_db(app=None):
 
     if app is not None:
         app.teardown_appcontext(close_db)
+
+
+def store_challenge(owner, subject, token, phrase, lifetime):
+    db = get_db()
+    now = int(time.time())
+    with db:
+        db.execute("DELETE FROM voice_challenges WHERE expires_at <= ?", (now,))
+        db.execute("""INSERT OR REPLACE INTO voice_challenges
+                   (owner, subject, token, phrase, expires_at) VALUES (?, ?, ?, ?, ?)""",
+                   (owner, subject, token, phrase, now + lifetime))
+
+
+def consume_challenge(owner, subject, token):
+    """Read and delete under a write lock so only one request can use the token."""
+    db = get_db()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT phrase FROM voice_challenges
+                         WHERE owner=? AND subject=? AND token=? AND expires_at>?""",
+                         (owner, subject, token, int(time.time()))).fetchone()
+        if row:
+            db.execute("DELETE FROM voice_challenges WHERE owner=?", (owner,))
+    return row["phrase"] if row else None
 
 
 def embeddings_list_to_bytes(embeddings: list) -> bytes:

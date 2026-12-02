@@ -16,7 +16,7 @@
         </svg>
       </div>
       <h1 class="title">Voice Authentication</h1>
-      <p class="subtitle">Secure multi-factor biometrics & password portal</p>
+      <p class="subtitle">Sign in with your password or an enrolled voice.</p>
     </div>
 
     <!-- Flash Messages -->
@@ -91,8 +91,8 @@
         />
       </div>
 
-      <div class="phrase-card">
-        Passphrase: <strong>"My voice is my secure password"</strong>
+      <div class="phrase-card" aria-live="polite" id="login-phrase">
+        Click the microphone to get six digits to read aloud.
       </div>
 
       <div class="recorder-box">
@@ -107,7 +107,7 @@
         </div>
         <div class="timer" id="timer-login">00:00</div>
         <p id="record-instruction-login" style="font-size: 13px; color: var(--text-muted); margin-top: 8px;">
-          Click the mic and speak the passphrase
+          Read each digit in English, then click the mic to stop.
         </p>
 
         <audio id="audio-preview-login" controls style="display: none; width: 100%; margin-top: 14px;"></audio>
@@ -165,6 +165,7 @@
     // Voice Recorder for Login
     let voiceLoginRecorder = null;
     let voiceLoginBlob = null;
+    let loginChallenge = null;
     let timerInterval = null;
     let secondsElapsed = 0;
 
@@ -190,8 +191,17 @@
       const btn = document.getElementById('record-btn-login');
 
       if (!voiceLoginRecorder || !voiceLoginRecorder.isRecording) {
-        // Start
+        const username = document.getElementById('voice-username').value.trim();
+        if (!username) return showAlert("Enter your enrolled username first.");
+        btn.disabled = true;
+        voiceLoginBlob = null;
+        loginChallenge = null;
+        document.getElementById('btn-verify-voice').style.display = 'none';
+        document.getElementById('audio-preview-login').style.display = 'none';
+        document.getElementById('voice-login-score').style.display = 'none';
         try {
+          loginChallenge = await VoiceAuthAPI.challenge(username);
+          document.getElementById('login-phrase').textContent = loginChallenge.phrase;
           voiceLoginRecorder = new VoiceRecorder({
             sampleRate: 16000,
             onVisualizerTick: drawVisualizer,
@@ -211,13 +221,16 @@
           document.getElementById('timer-login').textContent = "00:00";
           timerInterval = setInterval(() => {
             secondsElapsed++;
+            if (secondsElapsed >= 12) { toggleVoiceLoginRecording(); return; }
             const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
             const secs = String(secondsElapsed % 60).padStart(2, '0');
             document.getElementById('timer-login').textContent = `${mins}:${secs}`;
           }, 1000);
 
         } catch (err) {
-          showAlert("Microphone permission denied or unsupported: " + err.message);
+          showAlert(err.message);
+        } finally {
+          btn.disabled = false;
         }
       } else {
         // Stop
@@ -241,24 +254,25 @@
         showAlert("Please enter your username first.");
         return;
       }
-      if (!voiceLoginBlob) {
-        showAlert("Please record your voice passphrase first.");
+      if (!voiceLoginBlob || !loginChallenge) {
+        showAlert("Record the six digits first.");
         return;
       }
 
       const verifyBtn = document.getElementById('btn-verify-voice');
       verifyBtn.disabled = true;
+      document.getElementById('record-btn-login').disabled = true;
       verifyBtn.textContent = "Verifying biometric voice...";
 
       try {
-        const result = await VoiceAuthAPI.verify(voiceLoginBlob, username);
+        const result = await VoiceAuthAPI.verify(voiceLoginBlob, loginChallenge.challenge_id, username);
 
         const scoreBox = document.getElementById('voice-login-score');
         const scoreBar = document.getElementById('voice-score-bar');
         const scoreText = document.getElementById('voice-score-text');
         const resultMsg = document.getElementById('voice-result-msg');
 
-        scoreBox.style.display = 'block';
+        scoreBox.style.display = result.success ? 'block' : 'none';
         scoreBar.style.width = `${result.percentage || 0}%`;
         scoreText.textContent = `${result.percentage || 0}% (Score: ${result.score || 0})`;
 
@@ -277,6 +291,11 @@
       } catch (err) {
         showAlert("Verification request failed: " + err.message);
       } finally {
+        loginChallenge = null;
+        voiceLoginBlob = null;
+        verifyBtn.style.display = 'none';
+        document.getElementById('record-btn-login').disabled = false;
+        document.getElementById('login-phrase').textContent = "Click the microphone for a new challenge.";
         verifyBtn.disabled = false;
         verifyBtn.textContent = "Authenticate with Voice";
       }
