@@ -19,6 +19,7 @@ from database import (
     create_user,
     get_user_by_username,
     get_user_by_id,
+    record_auth_event,
 )
 from extensions import limiter
 
@@ -87,8 +88,10 @@ def register():
 
         # Log in the newly registered user
         session.clear()
+        session.permanent = True
         session["user_id"] = user_id
         session["username"] = username
+        record_auth_event(user_id, username, "register", True, details="Account created")
         flash("Registration successful! You can now enroll your voice signature.", "success")
         return redirect(url_for("auth.dashboard"))
 
@@ -112,13 +115,16 @@ def login():
 
         user = get_user_by_username(username)
         if user is None or not verify_password(password, user["password_hash"]):
+            record_auth_event(user["id"] if user else None, username, "password_login", False, details="Invalid credentials")
             flash("Invalid username or password.", "danger")
             return render_template("index.html", username=username)
 
         # Successful login
         session.clear()
+        session.permanent = True
         session["user_id"] = user["id"]
         session["username"] = user["username"]
+        record_auth_event(user["id"], user["username"], "password_login", True, details="Password verified")
         flash(f"Welcome back, {user['username']}!", "success")
         return redirect(url_for("auth.dashboard"))
 

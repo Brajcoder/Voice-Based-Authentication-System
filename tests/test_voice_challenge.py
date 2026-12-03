@@ -115,3 +115,29 @@ class SpokenChallengeTests(unittest.TestCase):
         self.assertTrue(resp.json["logged_in"])
         self.assertEqual(len(seen_peaks), 1)
         self.assertAlmostEqual(seen_peaks[0], 0.95, places=4)
+
+    def test_single_digit_asr_error_tolerated_and_multiple_errors_rejected(self):
+        challenge = self.challenge()
+        words = challenge["phrase"].split()
+        alt = "one" if words[0] != "one" else "two"
+        one_off = " ".join([alt] + words[1:])
+        two_off = " ".join([alt, alt] + words[2:])
+
+        with patch.object(voice, "recognize_digits", return_value=one_off), \
+                patch.object(voice, "extract_embedding", return_value=self.vector), \
+                patch.object(voice, "compute_similarity", return_value=voice.SIMILARITY_THRESHOLD):
+            ok_resp = self.submit(challenge)
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertTrue(ok_resp.json["logged_in"])
+
+        challenge2 = self.challenge()
+        words2 = challenge2["phrase"].split()
+        alt2 = "one" if words2[0] != "one" else "two"
+        alt3 = "three" if words2[1] != "three" else "four"
+        two_off = " ".join([alt2, alt3] + words2[2:])
+        with patch.object(voice, "recognize_digits", return_value=two_off), \
+                patch.object(voice, "extract_embedding") as enc:
+            fail_resp = self.submit(challenge2)
+        self.assertEqual(fail_resp.status_code, 401)
+        self.assertEqual(fail_resp.json["heard"], two_off)
+        enc.assert_not_called()

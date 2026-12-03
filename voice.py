@@ -4,7 +4,9 @@ Handles audio ingestion, ML embedding generation, cosine similarity scoring,
 and speaker verification thresholds.
 """
 
+import json
 import secrets
+from pathlib import Path
 
 import numpy as np
 from flask import Blueprint, current_app, request, jsonify, session
@@ -20,11 +22,14 @@ from database import (
     is_voice_locked,
     store_challenge,
     consume_challenge,
+    record_auth_event,
+    get_user_auth_history,
 )
 from auth import login_required
 from extensions import limiter
-from ml.preprocess import clean_audio, load_audio, preprocess_audio
-from ml.spoken_digits import DIGITS, recognize_digits
+from ml.antispoof import check_liveness_and_spoof
+from ml.preprocess import analyze_audio_quality, clean_audio, load_audio, reduce_noise
+from ml.spoken_digits import DIGITS, challenge_matches, recognize_digits
 from ml.model import (
     extract_embedding,
     compute_similarity,
@@ -94,8 +99,11 @@ def enroll():
     try:
         audio_data = _get_audio_from_request()
 
-        # Preprocess and clean audio
-        cleaned_signal, sr = preprocess_audio(audio_data)
+        # Load, analyze quality, denoise, and clean audio
+        raw_signal, sr = load_audio(audio_data)
+        quality = analyze_audio_quality(raw_signal, sr=sr)
+        denoised_signal = reduce_noise(raw_signal, sr=sr)
+        cleaned_signal = clean_audio(denoised_signal, sr=sr)
 
         # Extract normalized embedding
         new_embedding = extract_embedding(cleaned_signal, sr=sr)
@@ -136,11 +144,19 @@ def enroll():
             return jsonify({"success": False, "error": "Database update failed."}), 500
 
         count = len(existing_embeddings)
+        record_auth_event(
+            user_id,
+            user["username"],
+            "voice_enroll",
+            True,
+            details=f"Sample {count}/3 (SNR {quality['estimated_snr_db']} dB)",
+        )
         return jsonify({
             "success": True,
             "message": f"Voice signature sample {count}/3 successfully enrolled!",
             "is_enrolled": 1,
             "samples_count": count,
+            "quality": quality,
         })
 
     except ValueError as e:
@@ -212,24 +228,61 @@ def verify():
     try:
         audio_data = _get_audio_from_request()
 
-        # Preprocess incoming test audio (trim silence & normalize amplitude before ASR and embedding)
+        # Preprocess incoming test audio (denoise, trim silence & normalize amplitude before ASR and embedding)
         signal, sr = load_audio(audio_data)
         if not sr <= len(signal) <= 15 * sr or not np.isfinite(signal).all():
             return jsonify(success=False, reason="invalid_audio",
                            error="Record between 1 and 15 seconds of speech."), 400
-        cleaned_signal = clean_audio(signal, sr=sr)
+        quality = analyze_audio_quality(signal, sr=sr)
+        antispoof = check_liveness_and_spoof(signal, sr=sr)
+        denoised_signal = reduce_noise(signal, sr=sr)
+        cleaned_signal = clean_audio(denoised_signal, sr=sr)
         try:
             spoken = recognize_digits(cleaned_signal)
         except Exception:
             current_app.logger.exception("Spoken challenge recognizer failed")
             return jsonify(success=False, error="Voice verification is temporarily unavailable."), 503
-        normalized_spoken = " ".join(spoken.lower().split())
-        if normalized_spoken != phrase:
+        is_phrase_match, normalized_spoken = challenge_matches(spoken, phrase)
+        event_kind = "voice_login" if is_login_attempt else "voice_verify"
+        if not is_phrase_match:
             current_app.logger.info(
                 "Spoken challenge mismatch: expected=%r, got=%r", phrase, normalized_spoken
             )
-            return jsonify(success=False, error="The digits did not match. Record a new challenge.",
-                           reason="phrase_mismatch"), 401
+            record_auth_event(
+                user["id"], user["username"], event_kind, False,
+                details=f"Phrase mismatch (heard: {normalized_spoken or 'none'})",
+            )
+            err_msg = (
+                "No digits were recognized. Speak clearly and record a new challenge."
+                if not normalized_spoken
+                else f'The digits did not match (heard: "{normalized_spoken}"). Record a new challenge.'
+            )
+            return jsonify(
+                success=False,
+                error=err_msg,
+                heard=normalized_spoken,
+                reason="phrase_mismatch",
+                checks={
+                    "phrase": {"passed": False, "heard": normalized_spoken},
+                    "antispoof": antispoof,
+                    "speaker": {"passed": None, "skipped": True},
+                },
+            ), 401
+        if not antispoof["passed"]:
+            record_auth_event(
+                user["id"], user["username"], event_kind, False,
+                details=f"Liveness/spoof risk {antispoof['risk_level']} ({antispoof['spoof_score']})",
+            )
+            return jsonify(
+                success=False,
+                error="Acoustic liveness check failed. Please speak live into the microphone.",
+                reason="spoof_detected",
+                checks={
+                    "phrase": {"passed": True, "heard": normalized_spoken},
+                    "antispoof": antispoof,
+                    "speaker": {"passed": None, "skipped": True},
+                },
+            ), 401
 
         # Extract embedding from test audio
         test_embedding = extract_embedding(cleaned_signal, sr=sr)
@@ -266,12 +319,21 @@ def verify():
             reset_voice_fail(user["id"])
             if is_login_attempt:
                 session.clear()
+                session.permanent = True
                 session["user_id"] = user["id"]
                 session["username"] = user["username"]
             msg = "Voice verified successfully! Match confirmed."
             is_locked = False
             remaining_mins = 0
+            record_auth_event(
+                user["id"], user["username"], event_kind, True,
+                score=round(float(score), 4), details="Speaker, phrase, and liveness verified",
+            )
         else:
+            record_auth_event(
+                user["id"], user["username"], event_kind, False,
+                score=round(float(score), 4), details="Speaker similarity below threshold",
+            )
             # Anonymous login attempts are limited by IP, not by a shared
             # account counter, so an attacker cannot lock out another user.
             if is_login_attempt:
@@ -300,6 +362,12 @@ def verify():
             "remaining_minutes": remaining_mins,
             "logged_in": is_login_attempt and is_match,
             "redirect_url": "/dashboard" if (is_login_attempt and is_match) else None,
+            "quality": quality,
+            "checks": {
+                "phrase": {"passed": True, "heard": normalized_spoken},
+                "antispoof": antispoof,
+                "speaker": {"passed": is_match, "score": round(float(score), 4), "threshold": SIMILARITY_THRESHOLD},
+            },
         })
 
     except ValueError as e:
@@ -349,3 +417,48 @@ def status():
         "locked": bool(lock_status),
         "remaining_minutes": lock_status.remaining_minutes if lock_status else 0,
     })
+
+
+@voice_bp.route("/analyze", methods=["POST"])
+@login_required
+def analyze():
+    """Analyze uploaded or recorded audio for quality, SNR, and acoustic liveness."""
+    try:
+        audio_data = _get_audio_from_request()
+        signal, sr = load_audio(audio_data)
+        quality = analyze_audio_quality(signal, sr=sr)
+        antispoof = check_liveness_and_spoof(signal, sr=sr)
+        return jsonify({"success": True, "quality": quality, "antispoof": antispoof})
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Audio analysis error: {str(e)}"}), 500
+
+
+@voice_bp.route("/history", methods=["GET"])
+@login_required
+def history():
+    """Return recent authentication and voice verification history for the current user."""
+    events = get_user_auth_history(session["user_id"], limit=15)
+    return jsonify({"success": True, "events": events})
+
+
+@voice_bp.route("/evaluation", methods=["GET"])
+@login_required
+def evaluation():
+    """Return real ML evaluation reports from ml/*.json (never hardcoded)."""
+    ml_dir = Path(__file__).resolve().parent / "ml"
+    reports = {}
+    for key, filename in [
+        ("development", "login_development.json"),
+        ("test", "login_test.json"),
+        ("noise", "noise_development.json"),
+        ("hybrid", "hybrid_evaluation.json"),
+    ]:
+        path = ml_dir / filename
+        if path.is_file():
+            try:
+                reports[key] = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+    return jsonify({"success": True, "reports": reports})

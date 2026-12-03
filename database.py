@@ -74,6 +74,16 @@ def init_db(app=None):
     db.execute("""CREATE TABLE IF NOT EXISTS voice_challenges (
         owner TEXT PRIMARY KEY, subject TEXT NOT NULL, token TEXT NOT NULL,
         phrase TEXT NOT NULL, expires_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS auth_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        username TEXT,
+        event_type TEXT NOT NULL,
+        success INTEGER NOT NULL,
+        score REAL,
+        details TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""")
     # Check if new columns exist (for migration of existing databases)
     cursor.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cursor.fetchall()]
@@ -448,4 +458,49 @@ def reset_voice_fail(user_id: int) -> bool:
     )
     db.commit()
     return cursor.rowcount > 0
+
+
+def record_auth_event(
+    user_id: int | None,
+    username: str | None,
+    event_type: str,
+    success: bool,
+    score: float | None = None,
+    details: str | None = None,
+) -> None:
+    """Persist an authentication, enrollment, or verification event to auth_logs."""
+    db = get_db()
+    db.execute(
+        """
+        INSERT INTO auth_logs (user_id, username, event_type, success, score, details)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, username, event_type, 1 if success else 0, score, details),
+    )
+    db.commit()
+
+
+def get_user_auth_history(user_id: int, limit: int = 15) -> list[dict]:
+    """Retrieve recent authentication and voice verification events for a user."""
+    db = get_db()
+    rows = db.execute(
+        """
+        SELECT event_type, success, score, details, created_at
+        FROM auth_logs
+        WHERE user_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (user_id, limit),
+    ).fetchall()
+    return [
+        {
+            "event_type": row["event_type"],
+            "success": bool(row["success"]),
+            "score": row["score"],
+            "details": row["details"],
+            "created_at": str(row["created_at"]),
+        }
+        for row in rows
+    ]
 
