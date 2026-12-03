@@ -4,7 +4,7 @@ Provides:
 - PyTorch VoiceEmbeddingCNN architecture
 - High-level extract_embedding() function
 - Cosine similarity computation
-- Embedding serialization for SQLite storage
+- Embedding serialization for PostgreSQL BYTEA storage
 """
 
 import io
@@ -246,7 +246,7 @@ def compute_similarity(embedding1, embedding2) -> float:
 
 
 def embedding_to_bytes(embedding: np.ndarray) -> bytes:
-    """Serialize numpy embedding array to binary bytes for SQLite BLOB storage."""
+    """Serialize numpy embedding array to binary bytes for PostgreSQL BYTEA storage."""
     arr = np.asarray(embedding, dtype=np.float32)
     bio = io.BytesIO()
     np.save(bio, arr, allow_pickle=False)
@@ -254,8 +254,8 @@ def embedding_to_bytes(embedding: np.ndarray) -> bytes:
 
 
 def bytes_to_embedding(data: bytes) -> np.ndarray:
-    """Deserialize binary bytes from SQLite BLOB to numpy embedding array."""
-    bio = io.BytesIO(data)
+    """Deserialize binary bytes from PostgreSQL BYTEA to numpy embedding array."""
+    bio = io.BytesIO(bytes(data))
     arr = np.load(bio, allow_pickle=False)
     return arr.astype(np.float32)
 
@@ -264,14 +264,14 @@ import pickle
 
 
 def embeddings_list_to_bytes(embeddings: list) -> bytes:
-    """Serialize a list of numpy arrays to binary bytes for SQLite BLOB storage."""
+    """Serialize a list of numpy arrays to binary bytes for PostgreSQL BYTEA storage."""
     clean_list = [np.asarray(e, dtype=np.float32) for e in embeddings]
     return pickle.dumps(clean_list)
 
 
 def bytes_to_embeddings_list(data: bytes | None) -> list:
     """
-    Deserialize binary bytes from SQLite BLOB to a list of numpy embedding arrays.
+    Deserialize binary bytes from PostgreSQL BYTEA to a list of numpy embedding arrays.
     Supports pickle and np.load (2D, 1D, or object array) for robust compatibility.
     """
     if not data:

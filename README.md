@@ -1,6 +1,6 @@
 # 🎙️ Voice-Based Authentication System
 
-A voice authentication prototype built with **Flask**, **Resemblyzer**, **PyTorch**, **Librosa**, and **SQLite**.
+A voice authentication prototype built with **Flask**, **Resemblyzer**, **PyTorch**, **Librosa**, **SQLAlchemy**, and **PostgreSQL (Supabase)**.
 
 Each user can enroll up to three voice samples. For voice login, the app asks the user to read six randomly chosen English digits. PocketSphinx checks the words locally on the server. Resemblyzer then compares the same recording with the enrolled samples. Login requires both an exact phrase match and a maximum cosine similarity of at least `0.7575750946998596`. The project also includes a custom CNN trained on VoxCeleb for comparison.
 
@@ -54,10 +54,10 @@ flowchart TD
         CNN["VoiceEmbeddingCNN (PyTorch)<br/>40 MFCCs + Delta + Delta-Delta<br/>Temporal Statistical Pooling<br/>128-d normalized embedding"]
     end
 
-    subgraph DB ["Database & Persistence (SQLite)"]
-        SQLITE[("voice_auth.db")]
-        USERS["users Table<br/>voice_embeddings_list (BLOB)<br/>voice_embedding (Legacy BLOB)<br/>voice_fail_count (INTEGER)<br/>voice_locked_until (TIMESTAMP)"]
-        SQLITE --- USERS
+    subgraph DB ["Database & Persistence (PostgreSQL / Supabase)"]
+        PG[("Supabase PostgreSQL")]
+        USERS["users / voice_challenges / auth_logs"]
+        PG --- USERS
     end
 
     UI -->|"HTTP POST Requests"| RL
@@ -343,11 +343,12 @@ In the local challenge run, 46 of 50 unprompted clips were rejected for incorrec
 ```
 Voice-Based-Authentication-System/
 ├── app.py                  # Flask application factory, error handlers & routing
-├── database.py             # SQLite schema, migrations, CRUD & lockout management
+├── database.py             # SQLAlchemy PostgreSQL (Supabase) connection, CRUD & lockout management
+├── models.py               # SQLAlchemy 2.x ORM models (User, VoiceChallenge, AuthLog)
+├── alembic/                # Alembic database migrations for PostgreSQL
 ├── auth.py                 # Password authentication, session control, login_required
 ├── voice.py                # Biometric enrollment, verification & rate limiting
 ├── extensions.py           # Shared extensions (Flask-Limiter)
-├── voice_auth.db           # SQLite database (auto-generated on first run; ignored by git)
 ├── requirements.txt        # Pinned Python package dependencies
 ├── ml/
 │   ├── preprocess.py       # Resampling, spectral noise gating, segmentation, quality & safe temp files

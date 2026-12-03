@@ -1,6 +1,6 @@
 """
 Flask entry point for Voice-Based Authentication System.
-Integrates SQLite, Auth routes, Voice ML routes, and template rendering.
+Integrates PostgreSQL (Supabase), Auth routes, Voice ML routes, and template rendering.
 """
 
 import os

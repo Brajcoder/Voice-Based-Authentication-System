@@ -1,14 +1,18 @@
 import io
 import json
-import tempfile
+import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from dotenv import load_dotenv
 from flask import Flask
 import numpy as np
 import soundfile as sf
+from sqlalchemy import text
+
+load_dotenv()
 
 import database
 from extensions import limiter
@@ -17,11 +21,6 @@ import voice
 
 class SpokenChallengeTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        db_name = patch.object(database, "DB_NAME", str(Path(tmp.name) / "test.db"))
-        db_name.start()
-        self.addCleanup(db_name.stop)
         self.app = Flask(__name__)
         self.app.config.update(TESTING=True, SECRET_KEY="test", RATELIMIT_ENABLED=False)
         database.init_db(self.app)
@@ -29,31 +28,41 @@ class SpokenChallengeTests(unittest.TestCase):
         self.app.register_blueprint(voice.voice_bp)
         self.client = self.app.test_client()
         self.vector = np.ones(256, dtype=np.float32) / 16
-        with self.app.app_context():
-            self.user = database.create_user("speaker", "unused")
-            database.save_voice_embedding(self.user, voice.embedding_to_bytes(self.vector))
+        self.username = "__test_challenge_speaker__"
+        self.addCleanup(self._cleanup_pg)
+        self._cleanup_pg()
+        self.user = database.create_user(self.username, "unused")
+        database.save_voice_embedding(self.user, voice.embedding_to_bytes(self.vector))
+
+    def _cleanup_pg(self):
+        with database._get_engine().begin() as conn:
+            conn.execute(text("DELETE FROM voice_challenges WHERE owner = 'owner' OR subject LIKE :s"), {"s": f"%{self.username}%"})
+            if hasattr(self, "user") and self.user:
+                conn.execute(text("DELETE FROM voice_challenges WHERE subject = :sub"), {"sub": f"user/{self.user}"})
+            conn.execute(text("DELETE FROM auth_logs WHERE username = :u"), {"u": self.username})
+            conn.execute(text("DELETE FROM users WHERE username = :u"), {"u": self.username})
 
     def challenge(self):
-        result = self.client.post("/voice/challenge", data={"username": "speaker"})
+        result = self.client.post("/voice/challenge", data={"username": self.username})
         self.assertEqual(result.status_code, 200)
         self.assertEqual(len(result.json["phrase"].split()), 6)
         self.assertEqual(result.headers["Cache-Control"], "no-store")
         return result.json
 
-    def submit(self, challenge, username="speaker", client=None):
+    def submit(self, challenge, username=None, client=None):
         audio = io.BytesIO()
         sf.write(audio, np.ones(32000, dtype=np.float32) / 10, 16000, format="WAV")
         audio.seek(0)
         return (client or self.client).post("/voice/verify", data={
-            "username": username, "challenge_id": challenge["challenge_id"], "audio": (audio, "test.wav")})
+            "username": username or self.username, "challenge_id": challenge["challenge_id"], "audio": (audio, "test.wav")})
 
     def test_replacement_binding_and_expiry(self):
         old, current = self.challenge(), self.challenge()
         self.assertEqual(self.submit(old).status_code, 400)
         self.assertEqual(self.submit(current, username="other").status_code, 400)
         self.assertEqual(self.submit(current, client=self.app.test_client()).status_code, 400)
-        with self.app.app_context(), database.get_db() as db:
-            db.execute("UPDATE voice_challenges SET expires_at=0")
+        with database._get_engine().begin() as conn:
+            conn.execute(text("UPDATE voice_challenges SET expires_at=0 WHERE token = :t"), {"t": current["challenge_id"]})
         self.assertEqual(self.submit(current).status_code, 400)
 
     def test_wrong_words_consume_attempt_before_speaker_scoring(self):
