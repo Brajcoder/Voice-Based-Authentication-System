@@ -299,9 +299,12 @@
         const result = await VoiceAuthAPI.enroll(enrollBlob);
         if (result.success) {
           showDashAlert(result.message, 'success');
-          setTimeout(() => {
-            window.location.reload();
-          }, 1200);
+          const badge = document.getElementById('badge-enrolled');
+          if (badge) {
+            badge.className = 'status-badge enrolled';
+            badge.textContent = `● Voice Enrolled (${result.samples_count}/3)`;
+          }
+          loadHistory();
         } else {
           showDashAlert(result.error || "Enrollment failed.", 'danger');
         }
