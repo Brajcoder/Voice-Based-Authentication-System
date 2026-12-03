@@ -18,7 +18,9 @@ from models import Base
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
-db_url = normalize_database_url(os.environ.get("DATABASE_URL")) or "sqlite:///voice_auth.db"
+db_url = normalize_database_url(os.environ.get("DATABASE_URL"))
+if not db_url:
+    raise RuntimeError("DATABASE_URL is required in .env or environment for Alembic migrations.")
 config.set_main_option("sqlalchemy.url", db_url)
 
 # Interpret the config file for Python logging.

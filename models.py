@@ -1,6 +1,6 @@
 """
 SQLAlchemy 2.x ORM models for Voice-Based Authentication System.
-Defines User, VoiceChallenge, and AuthLog tables for both PostgreSQL (Supabase) and SQLite.
+Defines User, VoiceChallenge, and AuthLog tables for PostgreSQL (Supabase).
 """
 
 from datetime import datetime

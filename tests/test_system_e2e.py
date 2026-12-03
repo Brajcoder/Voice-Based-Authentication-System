@@ -1,13 +1,14 @@
 import io
 import os
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
+from dotenv import load_dotenv
 import numpy as np
 import soundfile as sf
+from sqlalchemy import text
 
+load_dotenv()
 os.environ.setdefault("SECRET_KEY", "e2e-import-secret")
 from app import create_app
 import database
@@ -34,20 +35,27 @@ def _make_speech_like_wav(duration_sec: float = 2.0, sr: int = 16000) -> bytes:
 
 class SystemEndToEndTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        db_patch = patch.object(database, "DB_NAME", str(Path(tmp.name) / "e2e.db"))
-        db_patch.start()
-        self.addCleanup(db_patch.stop)
+        self.username = "__test_e2e_alice__"
         self.app = create_app({"TESTING": True, "SECRET_KEY": "e2e-test-secret", "RATELIMIT_ENABLED": False})
         self.client = self.app.test_client()
         self.wav_bytes = _make_speech_like_wav()
         self.emb = np.ones(256, dtype=np.float32) / 16.0
+        self.addCleanup(self._cleanup_pg)
+        self._cleanup_pg()
 
-    def _register_and_login(self, username="alice", password="password123"):
+    def _cleanup_pg(self):
+        with database._get_engine().begin() as conn:
+            row = conn.execute(text("SELECT id FROM users WHERE username = :u"), {"u": self.username}).fetchone()
+            if row:
+                conn.execute(text("DELETE FROM voice_challenges WHERE subject = :s"), {"s": f"user/{row[0]}"})
+            conn.execute(text("DELETE FROM auth_logs WHERE username = :u"), {"u": self.username})
+            conn.execute(text("DELETE FROM users WHERE username = :u"), {"u": self.username})
+
+    def _register_and_login(self, username=None, password="password123"):
+        uname = username or self.username
         resp = self.client.post(
             "/register",
-            data={"username": username, "password": password, "confirm_password": password},
+            data={"username": uname, "password": password, "confirm_password": password},
             follow_redirects=False,
         )
         self.assertEqual(resp.status_code, 302)
@@ -153,21 +161,30 @@ class SystemEndToEndTests(unittest.TestCase):
             database.normalize_database_url("postgres://u:p@host:5432/postgres"),
             "postgresql+psycopg://u:p@host:5432/postgres",
         )
-        engine = database.get_sqlalchemy_engine("sqlite:///:memory:")
-        self.assertEqual(engine.dialect.name, "sqlite")
+        engine = database.get_sqlalchemy_engine()
+        self.assertEqual(engine.dialect.name, "postgresql")
 
+        import time
         from sqlalchemy.orm import Session
         from models import AuthLog, Base, User, VoiceChallenge
 
         Base.metadata.create_all(bind=engine)
-        with Session(engine) as s:
-            u = User(username="orm_user", password_hash="hash")
-            s.add(u)
-            s.commit()
-            s.refresh(u)
-            s.add(VoiceChallenge(owner="o1", subject=f"user/{u.id}", token="t1", phrase="one two three four five six", expires_at=9999999999))
-            s.add(AuthLog(user_id=u.id, username=u.username, event_type="orm_test", success=1, score=0.91))
-            s.commit()
-            self.assertEqual(s.query(User).count(), 1)
-            self.assertEqual(s.query(VoiceChallenge).count(), 1)
-            self.assertEqual(s.query(AuthLog).count(), 1)
+        orm_uname = "__test_orm_user__"
+        try:
+            with Session(engine) as s:
+                u = User(username=orm_uname, password_hash="hash")
+                s.add(u)
+                s.commit()
+                s.refresh(u)
+                s.add(VoiceChallenge(owner="__orm_o1__", subject=f"user/{u.id}", token="t1", phrase="one two three four five six", expires_at=int(time.time()) + 60))
+                s.add(AuthLog(user_id=u.id, username=u.username, event_type="orm_test", success=1, score=0.91))
+                s.commit()
+                self.assertGreaterEqual(s.query(User).filter_by(username=orm_uname).count(), 1)
+                self.assertGreaterEqual(s.query(VoiceChallenge).filter_by(owner="__orm_o1__").count(), 1)
+                self.assertGreaterEqual(s.query(AuthLog).filter_by(username=orm_uname).count(), 1)
+        finally:
+            with engine.begin() as conn:
+                conn.execute(text("DELETE FROM voice_challenges WHERE owner = '__orm_o1__'"))
+                conn.execute(text("DELETE FROM auth_logs WHERE username = :u"), {"u": orm_uname})
+                conn.execute(text("DELETE FROM users WHERE username = :u"), {"u": orm_uname})
+            engine.dispose()
