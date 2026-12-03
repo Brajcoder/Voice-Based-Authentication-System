@@ -24,7 +24,7 @@ from database import (
 from auth import login_required
 from extensions import limiter
 from ml.preprocess import clean_audio, load_audio, preprocess_audio
-from ml.spoken_digits import DIGITS, recognize_digits
+from ml.spoken_digits import DIGITS, challenge_matches, recognize_digits
 from ml.model import (
     extract_embedding,
     compute_similarity,
@@ -223,13 +223,22 @@ def verify():
         except Exception:
             current_app.logger.exception("Spoken challenge recognizer failed")
             return jsonify(success=False, error="Voice verification is temporarily unavailable."), 503
-        normalized_spoken = " ".join(spoken.lower().split())
-        if normalized_spoken != phrase:
+        is_phrase_match, normalized_spoken = challenge_matches(spoken, phrase)
+        if not is_phrase_match:
             current_app.logger.info(
                 "Spoken challenge mismatch: expected=%r, got=%r", phrase, normalized_spoken
             )
-            return jsonify(success=False, error="The digits did not match. Record a new challenge.",
-                           reason="phrase_mismatch"), 401
+            err_msg = (
+                "No digits were recognized. Speak clearly and record a new challenge."
+                if not normalized_spoken
+                else f'The digits did not match (heard: "{normalized_spoken}"). Record a new challenge.'
+            )
+            return jsonify(
+                success=False,
+                error=err_msg,
+                heard=normalized_spoken,
+                reason="phrase_mismatch",
+            ), 401
 
         # Extract embedding from test audio
         test_embedding = extract_embedding(cleaned_signal, sr=sr)

@@ -16,6 +16,7 @@ class VoiceRecorder {
     this.analyserNode = null;
     this.audioChunks = [];
     this.isRecording = false;
+    this._isStopping = false;
     this.recordedBlob = null;
     this.startTime = null;
     this.timerInterval = null;
@@ -95,12 +96,14 @@ class VoiceRecorder {
    * Stop recording audio and build WAV Blob
    */
   async stop() {
-    if (!this.isRecording) return null;
+    if (!this.isRecording || this._isStopping) return null;
+    this._isStopping = true;
 
     // Allow the final ScriptProcessorNode buffer (~256ms at 16kHz) to flush
     // so the end of the last spoken digit is not clipped on stop.
     await new Promise((resolve) => setTimeout(resolve, 260));
     this.isRecording = false;
+    this._isStopping = false;
 
     if (this.onStateChange) this.onStateChange("stopped");
 
