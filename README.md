@@ -264,6 +264,38 @@ python -m ml.train --output ml/model_weights_speaker_split.pth
 
 The 30-epoch run used 1,764 training recordings and 310 validation recordings from the same 28 speaker classes. Epoch 26 produced the saved backbone with 73.87% validation identification accuracy (229 of 310). Verification of previously unseen speakers is a separate evaluation on the development split.
 
+### Fine-tuning Resemblyzer for noisy speech
+
+The experimental encoder starts from the packaged Resemblyzer weights. We froze the LSTM and trained the final 256-dimensional projection's weights and bias for 16 epochs. We sampled 24 recordings from each of the 28 training speakers (672 recordings). Each contributed its original waveform, a steady-noise mix and a four-talker mix at a randomly selected 0–20 dB SNR, giving 2,016 training examples. Training rewards matching the correct speaker prototype and staying close to that recording's original clean embedding.
+
+Each encoder received one threshold selected on the seven development speakers. We maximized total genuine acceptance while limiting false acceptance to 1% **in each of three conditions**. These thresholds are specific to this experiment; earlier tables used calibration on original recordings alone.
+
+| Development condition | Pretrained genuine acceptance | Fine-tuned genuine acceptance | Pretrained false acceptance | Fine-tuned false acceptance |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 36.70% | 39.81% | 0.34% | 0.23% |
+| Steady noise, 10 dB | 21.15% | 38.88% | 0.10% | 0.52% |
+| Four background voices, 10 dB | 34.84% | 38.26% | 0.96% | 0.98% |
+
+The thresholds were frozen at 0.77512318 for the pretrained encoder and 0.72792089 for the fine-tuned encoder before external scoring. The Flask login uses the original encoder and its existing enrollment space. The candidate checkpoint is available for offline experiments. [Fine-tuned checkpoint](ml/resemblyzer_finetuned.pt) · [Development counts and full-precision cutoffs](ml/finetune_development.json)
+
+```bash
+python -m ml.finetune_encoder
+python -m ml.evaluate_finetune
+python -m ml.evaluate_finetune --librispeech-test-clean .cache/LibriSpeech/test-clean
+```
+
+The last command expects the extracted OpenSLR LibriSpeech `test-clean` speaker folders. The external protocol includes every reader with at least two chapters and three enrollment clips in one chapter. It uses up to 12 clips per reader from other chapters. Enrollment and noise mixing follow the development protocol, using only VoxCeleb training speakers for background speech. LibriSpeech is read English audiobook speech, distributed under CC BY 4.0. [LibriSpeech, Panayotov et al.](https://www.openslr.org/12/)
+
+**External results.** Twenty-nine of the 40 readers qualified, yielding 348 genuine and 9,744 impostor attempts per condition. Each encoder used its frozen development threshold. Both stayed below 1% observed false acceptance on this corpus.
+
+| External condition | Pretrained genuine acceptance | Fine-tuned genuine acceptance | Pretrained false acceptance | Fine-tuned false acceptance |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 87.93% | 89.08% | 0.80% | 0.69% |
+| Steady noise, 10 dB | 5.46% | 40.52% | 0.00% | 0.06% |
+| Four background voices, 10 dB | 16.95% | 48.85% | 0.00% | 0.06% |
+
+In steady noise, fine-tuning increased genuine accepts from 19 to 141 of 348 and false accepts from zero to six of 9,744. With background voices, genuine accepts rose from 59 to 170. These are speaker-verification results on digitally mixed audiobook speech. Successful completion of the six-digit login challenge with real microphones remains a separate measurement. Stored voice embeddings are encoder-specific, so using the new checkpoint for live accounts would require versioned profiles or re-enrollment. [External counts, metrics, and checkpoint hashes](ml/finetune_external.json)
+
 ### Three-template login on the development speakers
 
 Run `python -m ml.evaluate_login` to reproduce `ml/login_development.json`. Each of the seven speakers enrolled with three clips from one source video. The 643 probe clips came from different videos than their speaker's enrollment video. Each probe was scored against its own account and six other accounts, yielding 643 genuine and 3,858 impostor trials.
@@ -282,15 +314,19 @@ Run `python -m ml.evaluate_noise` after calibration. It scores the same developm
 
 At the calibrated Resemblyzer threshold, 10 dB four-talker background increased false acceptance from 36 to 94 of 3,858 impostor trials (0.93% to 2.44%). With 0 dB steady noise, Resemblyzer accepted one of 643 genuine attempts and the CNN accepted zero. These measurements use digitally mixed VoxCeleb clips from seven development speakers.
 
-### Final evaluation on five held-out speakers
+### Model evaluation and optimization
 
-`python -m ml.evaluate_noise --split test` applies the saved development thresholds to five separate speakers. In each of seven audio conditions, 666 clips produced 666 genuine attempts and 2,664 impostor attempts. Each account enrolled with three recordings from a separate video. Full results are in `ml/login_test.json`.
+We evaluated speaker matching on **3,330 verification attempts** from five held-out speakers. Each account enrolled with three clips from one video. Each of the 666 test clips came from a different video than its speaker's enrollment and was compared with its own account and four other accounts. The positive class is a genuine identity claim. The table reports results on original recordings at thresholds fixed before testing. The spoken challenge is evaluated separately. [Full results across all seven audio conditions](ml/login_test.json)
 
-| Original recordings | Accuracy | Precision | Recall | F1 | False accepts | False rejects |
+| Model and threshold | Accuracy | Precision | Recall | F1 score | False positives (of 2,664 impostor attempts) | False negatives (of 666 genuine attempts) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Resemblyzer, historical threshold | 90.93% | 69.40% | 97.75% | 81.17% | 10.77% | 2.25% |
-| Resemblyzer, current speaker cutoff | 94.29% | 90.34% | 80.03% | 84.87% | 2.14% | 19.97% |
-| CNN, calibrated threshold | 82.85% | 78.44% | 19.67% | 31.45% | 1.35% | 80.33% |
+| **Resemblyzer, current (0.757575)** | **94.29%** | **90.34%** | **80.03%** | **84.87%** | **57 (2.14%)** | **133 (19.97%)** |
+| Resemblyzer, historical (0.6993) | 90.93% | 69.40% | 97.75% | 81.17% | 287 (10.77%) | 15 (2.25%) |
+| Retrained CNN (0.968985) | 82.85% | 78.44% | 19.67% | 31.45% | 36 (1.35%) | 535 (80.33%) |
+
+Raising the Resemblyzer threshold prevented **230 false accepts** and caused **118 additional false rejects** on these trials. At the selected threshold, 533 of 590 accepted claims were genuine (precision), and 533 of 666 genuine claims were accepted (recall). F1 is the harmonic mean of precision and recall.
+
+Reproduce the evaluation with `python -m ml.evaluate_noise --split test`.
 
 Both calibrated models exceeded the development target of 1% false accepts on the original test recordings. At 10 dB, calibrated Resemblyzer accepted 44.74% of genuine attempts with steady noise and 68.47% with four background talkers. At 0 dB steady noise, both calibrated models rejected every genuine attempt.
 

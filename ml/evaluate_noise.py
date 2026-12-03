@@ -53,17 +53,17 @@ def four_talker_noise(length, background_files, rng):
     return babble
 
 
-def conditions(path, seed, background_files):
+def conditions(path, seed, background_files, *, root=DATASET_PATH, levels=SNR_LEVELS):
     wave, sr = load_audio(path.read_bytes())
     yield "original", clean_audio(wave, sr=sr), sr
-    relative_path = path.relative_to(DATASET_PATH).as_posix()
+    relative_path = path.relative_to(root).as_posix()
     digest = hashlib.sha256(f"{seed}:{relative_path}".encode()).digest()
     rng = np.random.default_rng(int.from_bytes(digest[:8], "big"))
     low_pass = butter(2, 1200, fs=sr, output="sos")
     steady = sosfilt(low_pass, rng.standard_normal(len(wave))).astype(np.float32)
     babble = four_talker_noise(len(wave), background_files, rng)
     for kind, noise in (("steady", steady), ("babble", babble)):
-        for db in SNR_LEVELS:
+        for db in levels:
             mixed = mix_at_snr(wave, noise, db)
             yield f"{kind}_{db}dB", clean_audio(mixed, sr=sr), sr
 

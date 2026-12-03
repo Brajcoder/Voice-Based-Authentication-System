@@ -1,0 +1,148 @@
+{
+  "split": "voxceleb_development",
+  "seed": 42,
+  "checkpoint_sha256": {
+    "pretrained": "39373b86598fa3da9fcddee6142382efe09777e8d37dc9c0561f41f0070f134e",
+    "fine_tuned": "168914a264ace9fba2f67062c75d28b61599a34963feb6ff75aec0ff55dba209"
+  },
+  "development_max_far_per_condition": 0.01,
+  "protocol": "One clean three-clip enrollment per speaker. Probe clips use separate videos or audiobook chapters. One threshold per model is calibrated on development across original, steady 10 dB and four-talker 10 dB conditions.",
+  "enrollment": {
+    "id10271": [
+      "id10271/37nktPRUJ58/00001.wav",
+      "id10271/37nktPRUJ58/00002.wav",
+      "id10271/37nktPRUJ58/00003.wav"
+    ],
+    "id10274": [
+      "id10274/89UnsytX6Y8/00003.wav",
+      "id10274/89UnsytX6Y8/00002.wav",
+      "id10274/89UnsytX6Y8/00009.wav"
+    ],
+    "id10277": [
+      "id10277/0rpfN7wThsg/00005.wav",
+      "id10277/0rpfN7wThsg/00004.wav",
+      "id10277/0rpfN7wThsg/00001.wav"
+    ],
+    "id10285": [
+      "id10285/9HcPA8lluoY/00001.wav",
+      "id10285/9HcPA8lluoY/00002.wav",
+      "id10285/9HcPA8lluoY/00005.wav"
+    ],
+    "id10287": [
+      "id10287/ryVdclLx7Yo/00001.wav",
+      "id10287/ryVdclLx7Yo/00003.wav",
+      "id10287/ryVdclLx7Yo/00004.wav"
+    ],
+    "id10293": [
+      "id10293/rZQMeH1FCvM/00007.wav",
+      "id10293/rZQMeH1FCvM/00004.wav",
+      "id10293/rZQMeH1FCvM/00008.wav"
+    ],
+    "id10304": [
+      "id10304/WBN84VSZbIQ/00003.wav",
+      "id10304/WBN84VSZbIQ/00001.wav",
+      "id10304/WBN84VSZbIQ/00004.wav"
+    ]
+  },
+  "probe_counts": {
+    "id10271": 70,
+    "id10274": 43,
+    "id10277": 61,
+    "id10285": 88,
+    "id10287": 44,
+    "id10293": 179,
+    "id10304": 158
+  },
+  "genuine_trials_per_condition": 643,
+  "impostor_trials_per_condition": 3858,
+  "models": {
+    "pretrained": {
+      "threshold": 0.7751231789588928,
+      "conditions": {
+        "original": {
+          "threshold": 0.7751231789588928,
+          "true_accepts": 236,
+          "false_accepts": 13,
+          "true_rejects": 3845,
+          "false_rejects": 407,
+          "false_accept_rate": 0.00336962156557802,
+          "false_reject_rate": 0.6329704510108864,
+          "accuracy": 0.9066874027993779,
+          "precision": 0.9477911646586346,
+          "recall": 0.36702954898911355,
+          "f1": 0.5291479820627802
+        },
+        "steady_10dB": {
+          "threshold": 0.7751231789588928,
+          "true_accepts": 136,
+          "false_accepts": 4,
+          "true_rejects": 3854,
+          "false_rejects": 507,
+          "false_accept_rate": 0.0010368066355624676,
+          "false_reject_rate": 0.7884914463452566,
+          "accuracy": 0.8864696734059098,
+          "precision": 0.9714285714285714,
+          "recall": 0.2115085536547434,
+          "f1": 0.34738186462324394
+        },
+        "babble_10dB": {
+          "threshold": 0.7751231789588928,
+          "true_accepts": 224,
+          "false_accepts": 37,
+          "true_rejects": 3821,
+          "false_rejects": 419,
+          "false_accept_rate": 0.009590461378952825,
+          "false_reject_rate": 0.6516329704510109,
+          "accuracy": 0.8986891801821817,
+          "precision": 0.8582375478927203,
+          "recall": 0.3483670295489891,
+          "f1": 0.49557522123893805
+        }
+      }
+    },
+    "fine_tuned": {
+      "threshold": 0.7279208898544312,
+      "conditions": {
+        "original": {
+          "threshold": 0.7279208898544312,
+          "true_accepts": 256,
+          "false_accepts": 9,
+          "true_rejects": 3849,
+          "false_rejects": 387,
+          "false_accept_rate": 0.0023328149300155523,
+          "false_reject_rate": 0.6018662519440124,
+          "accuracy": 0.912019551210842,
+          "precision": 0.9660377358490566,
+          "recall": 0.39813374805598756,
+          "f1": 0.5638766519823789
+        },
+        "steady_10dB": {
+          "threshold": 0.7279208898544312,
+          "true_accepts": 250,
+          "false_accepts": 20,
+          "true_rejects": 3838,
+          "false_rejects": 393,
+          "false_accept_rate": 0.005184033177812338,
+          "false_reject_rate": 0.6111975116640747,
+          "accuracy": 0.9082426127527217,
+          "precision": 0.9259259259259259,
+          "recall": 0.38880248833592534,
+          "f1": 0.547645125958379
+        },
+        "babble_10dB": {
+          "threshold": 0.7279208898544312,
+          "true_accepts": 246,
+          "false_accepts": 38,
+          "true_rejects": 3820,
+          "false_rejects": 397,
+          "false_accept_rate": 0.009849663037843442,
+          "false_reject_rate": 0.6174183514774495,
+          "accuracy": 0.9033548100422129,
+          "precision": 0.8661971830985915,
+          "recall": 0.38258164852255055,
+          "f1": 0.5307443365695793
+        }
+      }
+    }
+  }
+}
