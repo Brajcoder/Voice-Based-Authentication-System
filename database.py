@@ -14,6 +14,33 @@ import numpy as np
 from flask import g, current_app
 
 DB_NAME = "voice_auth.db"
+_PG_ENGINE = None
+_ACTIVE_BACKEND = "sqlite"
+
+
+def normalize_database_url(url: str | None) -> str | None:
+    """Normalize postgres:// or postgresql:// URLs to SQLAlchemy's psycopg v3 driver."""
+    if not url:
+        return None
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+def get_sqlalchemy_engine(url: str | None = None):
+    """Create a SQLAlchemy Engine for PostgreSQL or SQLite."""
+    from sqlalchemy import create_engine
+
+    target = normalize_database_url(url or os.environ.get("DATABASE_URL"))
+    if not target:
+        target = f"sqlite:///{get_db_path()}"
+    return create_engine(target, pool_pre_ping=True, future=True)
+
+
+def _use_postgres() -> bool:
+    return _ACTIVE_BACKEND == "postgres" and _PG_ENGINE is not None
 
 
 def get_db_path() -> str:
@@ -51,8 +78,40 @@ def close_db(e=None):
         pass
 
 
+def _init_postgres(engine) -> None:
+    """Create PostgreSQL tables in Supabase / PostgreSQL from SQLAlchemy ORM models."""
+    from models import Base
+
+    Base.metadata.create_all(bind=engine)
+
+
 def init_db(app=None):
-    """Initialize database tables and run schema migrations."""
+    """Initialize database tables (Supabase PostgreSQL when DATABASE_URL is reachable, else SQLite)."""
+    global _PG_ENGINE, _ACTIVE_BACKEND
+    _ACTIVE_BACKEND = "sqlite"
+    _PG_ENGINE = None
+
+    is_testing = bool(app is not None and app.config.get("TESTING"))
+    db_url = os.environ.get("DATABASE_URL", "").strip()
+    if not is_testing and db_url.startswith(("postgres://", "postgresql://")):
+        try:
+            engine = get_sqlalchemy_engine(db_url)
+            _init_postgres(engine)
+            _PG_ENGINE = engine
+            _ACTIVE_BACKEND = "postgres"
+            if app is not None:
+                app.logger.info("Connected to PostgreSQL/Supabase database.")
+            return
+        except Exception as exc:
+            if os.environ.get("REQUIRE_POSTGRES") == "1":
+                raise
+            if app is not None:
+                app.logger.warning(
+                    "PostgreSQL connection failed (%s); falling back to local SQLite %s.",
+                    exc,
+                    DB_NAME,
+                )
+
     db = sqlite3.connect(get_db_path())
     cursor = db.cursor()
     cursor.execute(
@@ -102,8 +161,29 @@ def init_db(app=None):
 
 
 def store_challenge(owner, subject, token, phrase, lifetime):
-    db = get_db()
     now = int(time.time())
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            conn.execute(text("DELETE FROM voice_challenges WHERE expires_at <= :now"), {"now": now})
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO voice_challenges (owner, subject, token, phrase, expires_at)
+                    VALUES (:owner, :subject, :token, :phrase, :expires_at)
+                    ON CONFLICT (owner) DO UPDATE SET
+                        subject = EXCLUDED.subject,
+                        token = EXCLUDED.token,
+                        phrase = EXCLUDED.phrase,
+                        expires_at = EXCLUDED.expires_at
+                    """
+                ),
+                {"owner": owner, "subject": subject, "token": token, "phrase": phrase, "expires_at": now + lifetime},
+            )
+        return
+
+    db = get_db()
     with db:
         db.execute("DELETE FROM voice_challenges WHERE expires_at <= ?", (now,))
         db.execute("""INSERT OR REPLACE INTO voice_challenges
@@ -113,6 +193,22 @@ def store_challenge(owner, subject, token, phrase, lifetime):
 
 def consume_challenge(owner, subject, token):
     """Read and delete under a write lock so only one request can use the token."""
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    DELETE FROM voice_challenges
+                    WHERE owner = :owner AND subject = :subject AND token = :token AND expires_at > :now
+                    RETURNING phrase
+                    """
+                ),
+                {"owner": owner, "subject": subject, "token": token, "now": int(time.time())},
+            ).fetchone()
+        return row[0] if row else None
+
     db = get_db()
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -173,6 +269,23 @@ def create_user(username: str, password_hash: str) -> int | None:
     Create a new user with hashed password.
     Returns the user id if successful, or None if username already exists.
     """
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    INSERT INTO users (username, password_hash)
+                    VALUES (:username, :password_hash)
+                    ON CONFLICT (username) DO NOTHING
+                    RETURNING id
+                    """
+                ),
+                {"username": username.strip(), "password_hash": password_hash},
+            ).fetchone()
+        return int(row[0]) if row else None
+
     db = get_db()
     cursor = db.cursor()
     try:
@@ -186,16 +299,34 @@ def create_user(username: str, password_hash: str) -> int | None:
         return None
 
 
-def get_user_by_username(username: str) -> sqlite3.Row | None:
+def get_user_by_username(username: str):
     """Retrieve user record by username."""
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.connect() as conn:
+            return conn.execute(
+                text("SELECT * FROM users WHERE username = :username"),
+                {"username": username.strip()},
+            ).mappings().fetchone()
+
     db = get_db()
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users WHERE username = ?", (username.strip(),))
     return cursor.fetchone()
 
 
-def get_user_by_id(user_id: int) -> sqlite3.Row | None:
+def get_user_by_id(user_id: int):
     """Retrieve user record by ID."""
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.connect() as conn:
+            return conn.execute(
+                text("SELECT * FROM users WHERE id = :id"),
+                {"id": user_id},
+            ).mappings().fetchone()
+
     db = get_db()
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
@@ -212,6 +343,46 @@ def save_voice_embedding(
     Supports storing up to 3 voice embeddings in voice_embeddings_list while
     maintaining backward compatibility with the single voice_embedding column.
     """
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            if embeddings_list_bytes is not None and embedding_bytes is not None:
+                res = conn.execute(
+                    text(
+                        """
+                        UPDATE users
+                        SET voice_embedding = :emb, voice_embeddings_list = :embs,
+                            is_enrolled = 1, enrolled_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                        """
+                    ),
+                    {"emb": embedding_bytes, "embs": embeddings_list_bytes, "id": user_id},
+                )
+            elif embeddings_list_bytes is not None:
+                res = conn.execute(
+                    text(
+                        """
+                        UPDATE users
+                        SET voice_embeddings_list = :embs, is_enrolled = 1, enrolled_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                        """
+                    ),
+                    {"embs": embeddings_list_bytes, "id": user_id},
+                )
+            else:
+                res = conn.execute(
+                    text(
+                        """
+                        UPDATE users
+                        SET voice_embedding = :emb, is_enrolled = 1, enrolled_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                        """
+                    ),
+                    {"emb": embedding_bytes, "id": user_id},
+                )
+        return res.rowcount > 0
+
     db = get_db()
     cursor = db.cursor()
     if embeddings_list_bytes is not None and embedding_bytes is not None:
@@ -263,6 +434,24 @@ def delete_voice_embedding(user_id: int) -> bool:
     Remove voice enrollment data for a user.
     Clears voice_embedding, voice_embeddings_list, and failure/lockout counters.
     """
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE users
+                    SET voice_embedding = NULL, voice_embeddings_list = NULL,
+                        is_enrolled = 0, enrolled_at = NULL,
+                        voice_fail_count = 0, voice_locked_until = NULL
+                    WHERE id = :id
+                    """
+                ),
+                {"id": user_id},
+            )
+        return res.rowcount > 0
+
     db = get_db()
     cursor = db.cursor()
     cursor.execute(
@@ -369,10 +558,19 @@ def is_voice_locked(user_id: int) -> VoiceLockStatus:
     Returns VoiceLockStatus object indicating lockout and remaining minutes.
     If the lockout period has expired, automatically resets the failure count.
     """
-    db = get_db()
-    cursor = db.cursor()
-    cursor.execute("SELECT voice_locked_until FROM users WHERE id = ?", (user_id,))
-    row = cursor.fetchone()
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.connect() as conn:
+            row = conn.execute(
+                text("SELECT voice_locked_until FROM users WHERE id = :id"),
+                {"id": user_id},
+            ).mappings().fetchone()
+    else:
+        db = get_db()
+        cursor = db.cursor()
+        cursor.execute("SELECT voice_locked_until FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
     if not row or row["voice_locked_until"] is None:
         return VoiceLockStatus(locked=False, remaining_minutes=0)
 
@@ -397,6 +595,38 @@ def increment_voice_fail(user_id: int) -> VoiceFailResult:
     After 5 consecutive failures, lock voice authentication for 15 minutes.
     Returns VoiceFailResult with (count, locked, remaining_minutes).
     """
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.connect() as conn:
+            row = conn.execute(
+                text("SELECT voice_fail_count, voice_locked_until FROM users WHERE id = :id"),
+                {"id": user_id},
+            ).mappings().fetchone()
+        if not row:
+            return VoiceFailResult(count=0, locked=False, remaining_minutes=0)
+        current_lock = is_voice_locked(user_id)
+        if current_lock:
+            return VoiceFailResult(
+                count=row["voice_fail_count"] or 5,
+                locked=True,
+                remaining_minutes=current_lock.remaining_minutes,
+            )
+        new_count = (row["voice_fail_count"] or 0) + 1
+        with _PG_ENGINE.begin() as conn:
+            if new_count >= 5:
+                lock_until = datetime.now(timezone.utc) + timedelta(minutes=15)
+                conn.execute(
+                    text("UPDATE users SET voice_fail_count = :c, voice_locked_until = :lu WHERE id = :id"),
+                    {"c": new_count, "lu": lock_until, "id": user_id},
+                )
+                return VoiceFailResult(count=new_count, locked=True, remaining_minutes=15)
+            conn.execute(
+                text("UPDATE users SET voice_fail_count = :c WHERE id = :id"),
+                {"c": new_count, "id": user_id},
+            )
+        return VoiceFailResult(count=new_count, locked=False, remaining_minutes=0)
+
     db = get_db()
     cursor = db.cursor()
     cursor.execute(
@@ -446,6 +676,16 @@ def reset_voice_fail(user_id: int) -> bool:
     """
     Reset the failed voice attempts count and clear voice lockout for a user.
     """
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            res = conn.execute(
+                text("UPDATE users SET voice_fail_count = 0, voice_locked_until = NULL WHERE id = :id"),
+                {"id": user_id},
+            )
+        return res.rowcount > 0
+
     db = get_db()
     cursor = db.cursor()
     cursor.execute(
@@ -469,6 +709,28 @@ def record_auth_event(
     details: str | None = None,
 ) -> None:
     """Persist an authentication, enrollment, or verification event to auth_logs."""
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO auth_logs (user_id, username, event_type, success, score, details)
+                    VALUES (:user_id, :username, :event_type, :success, :score, :details)
+                    """
+                ),
+                {
+                    "user_id": user_id,
+                    "username": username,
+                    "event_type": event_type,
+                    "success": 1 if success else 0,
+                    "score": score,
+                    "details": details,
+                },
+            )
+        return
+
     db = get_db()
     db.execute(
         """
@@ -482,17 +744,34 @@ def record_auth_event(
 
 def get_user_auth_history(user_id: int, limit: int = 15) -> list[dict]:
     """Retrieve recent authentication and voice verification events for a user."""
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT event_type, success, score, details, created_at
-        FROM auth_logs
-        WHERE user_id = ?
-        ORDER BY id DESC
-        LIMIT ?
-        """,
-        (user_id, limit),
-    ).fetchall()
+    if _use_postgres():
+        from sqlalchemy import text
+
+        with _PG_ENGINE.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT event_type, success, score, details, created_at
+                    FROM auth_logs
+                    WHERE user_id = :user_id
+                    ORDER BY id DESC
+                    LIMIT :limit
+                    """
+                ),
+                {"user_id": user_id, "limit": limit},
+            ).mappings().fetchall()
+    else:
+        db = get_db()
+        rows = db.execute(
+            """
+            SELECT event_type, success, score, details, created_at
+            FROM auth_logs
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
     return [
         {
             "event_type": row["event_type"],

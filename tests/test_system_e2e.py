@@ -143,3 +143,31 @@ class SystemEndToEndTests(unittest.TestCase):
         self.assertEqual(rst.status_code, 200)
         status = self.client.get("/voice/status").json
         self.assertFalse(status["enrolled"])
+
+    def test_sqlalchemy_url_normalization_and_engine(self):
+        self.assertEqual(
+            database.normalize_database_url("postgresql://u:p@host:5432/postgres"),
+            "postgresql+psycopg://u:p@host:5432/postgres",
+        )
+        self.assertEqual(
+            database.normalize_database_url("postgres://u:p@host:5432/postgres"),
+            "postgresql+psycopg://u:p@host:5432/postgres",
+        )
+        engine = database.get_sqlalchemy_engine("sqlite:///:memory:")
+        self.assertEqual(engine.dialect.name, "sqlite")
+
+        from sqlalchemy.orm import Session
+        from models import AuthLog, Base, User, VoiceChallenge
+
+        Base.metadata.create_all(bind=engine)
+        with Session(engine) as s:
+            u = User(username="orm_user", password_hash="hash")
+            s.add(u)
+            s.commit()
+            s.refresh(u)
+            s.add(VoiceChallenge(owner="o1", subject=f"user/{u.id}", token="t1", phrase="one two three four five six", expires_at=9999999999))
+            s.add(AuthLog(user_id=u.id, username=u.username, event_type="orm_test", success=1, score=0.91))
+            s.commit()
+            self.assertEqual(s.query(User).count(), 1)
+            self.assertEqual(s.query(VoiceChallenge).count(), 1)
+            self.assertEqual(s.query(AuthLog).count(), 1)
