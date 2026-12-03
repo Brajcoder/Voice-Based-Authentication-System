@@ -91,6 +91,10 @@
           </p>
 
           <audio id="audio-preview-enroll" controls style="display: none; width: 100%; margin-top: 14px;"></audio>
+          <div style="margin-top: 10px; font-size: 12px; color: var(--text-muted);">
+            Or upload an audio file:
+            <input type="file" id="upload-enroll" accept="audio/*" style="margin-top: 4px; font-size: 12px;" onchange="handleEnrollUpload(this)" />
+          </div>
         </div>
 
         <button
@@ -136,6 +140,10 @@
           </p>
 
           <audio id="audio-preview-verify" controls style="display: none; width: 100%; margin-top: 14px;"></audio>
+          <div style="margin-top: 10px; font-size: 12px; color: var(--text-muted);">
+            Or upload a challenge audio file:
+            <input type="file" id="upload-verify" accept="audio/*" style="margin-top: 4px; font-size: 12px;" onchange="handleVerifyUpload(this)" />
+          </div>
         </div>
 
         <button
@@ -157,7 +165,21 @@
             <div id="test-score-bar" class="score-bar-fill"></div>
           </div>
           <div id="test-result-msg" style="font-size: 13px; margin-top: 6px;"></div>
+          <div id="test-checks-detail" style="font-size: 12px; color: var(--text-muted); margin-top: 8px; line-height: 1.5;"></div>
         </div>
+      </div>
+    </div>
+
+    <!-- History & Model Evaluation Grid -->
+    <div class="dashboard-grid" style="margin-top: 24px;">
+      <div class="card">
+        <h3 class="card-title">3. Recent Authentication History</h3>
+        <div id="history-list" style="font-size: 13px; color: var(--text-muted);">Loading history...</div>
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">4. Model Evaluation Benchmarks</h3>
+        <div id="eval-summary" style="font-size: 13px; color: var(--text-muted);">Loading benchmarks...</div>
       </div>
     </div>
   </div>
@@ -244,8 +266,22 @@
           preview.src = audioUrl;
           preview.style.display = 'block';
           document.getElementById('btn-save-enroll').style.display = 'inline-flex';
+          renderAudioWaveform(enrollBlob, 'enroll-visualizer');
         }
       }
+    }
+
+    function handleEnrollUpload(input) {
+      clearDashAlert();
+      const file = input.files && input.files[0];
+      if (!file) return;
+      enrollBlob = file;
+      const preview = document.getElementById('audio-preview-enroll');
+      preview.src = URL.createObjectURL(file);
+      preview.style.display = 'block';
+      document.getElementById('enroll-instruction').textContent = `Loaded file: ${file.name}`;
+      document.getElementById('btn-save-enroll').style.display = 'inline-flex';
+      renderAudioWaveform(file, 'enroll-visualizer');
     }
 
     async function submitEnrollment() {
@@ -338,7 +374,29 @@
           preview.src = audioUrl;
           preview.style.display = 'block';
           document.getElementById('btn-run-verify').style.display = 'inline-flex';
+          renderAudioWaveform(verifyBlob, 'verify-visualizer');
         }
+      }
+    }
+
+    async function handleVerifyUpload(input) {
+      clearDashAlert();
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        if (!verifyChallenge) {
+          verifyChallenge = await VoiceAuthAPI.challenge();
+          document.getElementById('verify-phrase').textContent = verifyChallenge.phrase;
+        }
+        verifyBlob = file;
+        const preview = document.getElementById('audio-preview-verify');
+        preview.src = URL.createObjectURL(file);
+        preview.style.display = 'block';
+        document.getElementById('verify-instruction').textContent = `Loaded file: ${file.name}`;
+        document.getElementById('btn-run-verify').style.display = 'inline-flex';
+        renderAudioWaveform(file, 'verify-visualizer');
+      } catch (err) {
+        showDashAlert(err.message);
       }
     }
 
@@ -375,6 +433,23 @@
           resultMsg.textContent = result.message || result.error || "Match Failed.";
           showDashAlert(result.message || result.error, 'danger');
         }
+
+        const checksEl = document.getElementById('test-checks-detail');
+        if (result.checks) {
+          const c = result.checks;
+          const parts = [
+            `Phrase: ${c.phrase?.passed ? 'PASS' : 'FAIL'}${c.phrase?.heard ? ` ("${c.phrase.heard}")` : ''}`,
+            `Liveness: ${c.antispoof?.passed ? 'PASS' : 'FAIL'} (${c.antispoof?.risk_level || 'n/a'} risk)`,
+            `Speaker: ${c.speaker?.skipped ? 'Skipped' : (c.speaker?.passed ? 'PASS' : 'FAIL')}`,
+          ];
+          if (result.quality) {
+            parts.push(`SNR: ${result.quality.estimated_snr_db} dB (${result.quality.speech_duration_sec}s speech)`);
+          }
+          checksEl.textContent = parts.join(' | ');
+        } else {
+          checksEl.textContent = '';
+        }
+        loadHistory();
       } catch (err) {
         showDashAlert("Verification request failed: " + err.message);
       } finally {
@@ -403,6 +478,68 @@
         showDashAlert("Failed to reset voice profile: " + err.message);
       }
     }
+
+    async function loadHistory() {
+      const el = document.getElementById('history-list');
+      try {
+        const res = await VoiceAuthAPI.history();
+        if (!res.success || !res.events.length) {
+          el.textContent = 'No authentication events recorded yet.';
+          return;
+        }
+        el.innerHTML = '';
+        res.events.slice(0, 8).forEach((ev) => {
+          const row = document.createElement('div');
+          row.style.cssText = 'padding: 6px 0; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; gap: 8px;';
+          const left = document.createElement('span');
+          left.textContent = `${ev.event_type} — ${ev.details || ''}`;
+          const right = document.createElement('span');
+          right.style.color = ev.success ? '#34d399' : '#f87171';
+          right.textContent = `${ev.success ? 'PASS' : 'FAIL'}${ev.score != null ? ` (${ev.score})` : ''}`;
+          row.appendChild(left);
+          row.appendChild(right);
+          el.appendChild(row);
+        });
+      } catch (_) {
+        el.textContent = 'Could not load history.';
+      }
+    }
+
+    async function loadEvaluation() {
+      const el = document.getElementById('eval-summary');
+      try {
+        const res = await VoiceAuthAPI.evaluation();
+        if (!res.success || !res.reports) {
+          el.textContent = 'No evaluation reports found.';
+          return;
+        }
+        const lines = [];
+        const dev = res.reports.development?.models?.resemblyzer;
+        if (dev) {
+          lines.push(`Resemblyzer (VoxCeleb Dev): AUC ${dev.roc_auc.toFixed(4)} | Acc ${(dev.calibrated.accuracy * 100).toFixed(1)}% | FAR ${(dev.calibrated.false_accept_rate * 100).toFixed(2)}%`);
+        }
+        const cnn = res.reports.development?.models?.cnn;
+        if (cnn) {
+          lines.push(`VoiceEmbeddingCNN (VoxCeleb Dev): AUC ${cnn.roc_auc.toFixed(4)} | Acc ${(cnn.calibrated.accuracy * 100).toFixed(1)}% | FAR ${(cnn.calibrated.false_accept_rate * 100).toFixed(2)}%`);
+        }
+        const hyb = res.reports.hybrid?.development;
+        if (hyb) {
+          lines.push(`Hybrid CNN-BiGRU (VoxCeleb Dev): AUC ${hyb.roc_auc.toFixed(4)} | EER ${(hyb.eer * 100).toFixed(2)}% | Latency ${hyb.avg_ms_per_utterance} ms/utt`);
+        }
+        el.innerHTML = '';
+        lines.forEach((txt) => {
+          const p = document.createElement('div');
+          p.style.cssText = 'padding: 6px 0; border-bottom: 1px solid var(--border-color);';
+          p.textContent = txt;
+          el.appendChild(p);
+        });
+      } catch (_) {
+        el.textContent = 'Could not load benchmarks.';
+      }
+    }
+
+    loadHistory();
+    loadEvaluation();
   </script>
 </body>
 </html>

@@ -1,0 +1,82 @@
+{
+  "model": "HybridVoiceEmbeddingNet (CNN + BiGRU + AttentiveStatsPooling)",
+  "features": [
+    "MFCC (40) + delta + delta2",
+    "log F0 pitch (YIN)",
+    "delta F0",
+    "spectral centroid",
+    "spectral bandwidth",
+    "spectral rolloff",
+    "zero-crossing rate",
+    "RMS energy"
+  ],
+  "weights_file": "hybrid_model_weights.pth",
+  "development": {
+    "roc_auc": 0.8302,
+    "eer": 0.2583,
+    "eer_threshold": 0.425,
+    "calibrated_1pct_far": {
+      "threshold": 0.7045,
+      "true_accepts": 107,
+      "false_accepts": 38,
+      "true_rejects": 3820,
+      "false_rejects": 536,
+      "far": 0.0098,
+      "frr": 0.8336,
+      "accuracy": 0.8725,
+      "precision": 0.7379,
+      "recall": 0.1664,
+      "f1": 0.2716
+    },
+    "at_eer_threshold": {
+      "threshold": 0.425,
+      "true_accepts": 477,
+      "false_accepts": 997,
+      "true_rejects": 2861,
+      "false_rejects": 166,
+      "far": 0.2584,
+      "frr": 0.2582,
+      "accuracy": 0.7416,
+      "precision": 0.3236,
+      "recall": 0.7418,
+      "f1": 0.4506
+    },
+    "avg_ms_per_utterance": 58.4,
+    "genuine_trials": 643,
+    "impostor_trials": 3858
+  },
+  "test": {
+    "roc_auc": 0.8721,
+    "eer": 0.2132,
+    "eer_threshold": 0.3795,
+    "calibrated_1pct_far": {
+      "threshold": 0.7045,
+      "true_accepts": 109,
+      "false_accepts": 14,
+      "true_rejects": 2650,
+      "false_rejects": 557,
+      "far": 0.0053,
+      "frr": 0.8363,
+      "accuracy": 0.8285,
+      "precision": 0.8862,
+      "recall": 0.1637,
+      "f1": 0.2763
+    },
+    "at_eer_threshold": {
+      "threshold": 0.3795,
+      "true_accepts": 524,
+      "false_accepts": 568,
+      "true_rejects": 2096,
+      "false_rejects": 142,
+      "far": 0.2132,
+      "frr": 0.2132,
+      "accuracy": 0.7868,
+      "precision": 0.4799,
+      "recall": 0.7868,
+      "f1": 0.5961
+    },
+    "avg_ms_per_utterance": 156.58,
+    "genuine_trials": 666,
+    "impostor_trials": 2664
+  }
+}

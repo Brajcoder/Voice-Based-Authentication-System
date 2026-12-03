@@ -309,9 +309,83 @@ const VoiceAuthAPI = {
     const response = await fetch(url);
     return await response.json();
   },
+
+  /**
+   * Analyze audio quality and acoustic liveness
+   */
+  async analyze(audioBlob) {
+    const formData = new FormData();
+    formData.append("audio", audioBlob, "sample.wav");
+    const response = await fetch("/voice/analyze", { method: "POST", body: formData });
+    return await response.json();
+  },
+
+  /**
+   * Fetch user authentication & verification history
+   */
+  async history() {
+    const response = await fetch("/voice/history");
+    return await response.json();
+  },
+
+  /**
+   * Fetch real ML evaluation reports
+   */
+  async evaluation() {
+    const response = await fetch("/voice/evaluation");
+    return await response.json();
+  },
 };
+
+/**
+ * Render static waveform from an audio Blob onto a canvas element.
+ */
+async function renderAudioWaveform(audioBlob, canvasId) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !audioBlob) return;
+  const ctx = canvas.getContext("2d");
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+
+  let tempCtx = null;
+  try {
+    tempCtx = new AudioContextClass();
+    const arrayBuffer = await audioBlob.arrayBuffer();
+    const audioBuffer = await tempCtx.decodeAudioData(arrayBuffer);
+    const data = audioBuffer.getChannelData(0);
+
+    ctx.fillStyle = "#090d16";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const step = Math.max(1, Math.floor(data.length / canvas.width));
+    const mid = canvas.height / 2;
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let x = 0; x < canvas.width; x++) {
+      let min = 1.0;
+      let max = -1.0;
+      const start = x * step;
+      for (let i = 0; i < step && start + i < data.length; i++) {
+        const v = data[start + i];
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      ctx.moveTo(x, (1 + min) * mid);
+      ctx.lineTo(x, (1 + max) * mid);
+    }
+    ctx.stroke();
+  } catch (_) {
+    // Ignore decode errors for unsupported browser codecs; server handles conversion via librosa
+  } finally {
+    if (tempCtx && tempCtx.state !== "closed") {
+      await tempCtx.close();
+    }
+  }
+}
 
 // Export globals for browser scripts
 window.VoiceRecorder = VoiceRecorder;
 window.VoiceAuthAPI = VoiceAuthAPI;
+window.renderAudioWaveform = renderAudioWaveform;
 

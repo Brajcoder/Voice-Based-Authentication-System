@@ -350,20 +350,60 @@ Voice-Based-Authentication-System/
 ├── voice_auth.db           # SQLite database (auto-generated on first run; ignored by git)
 ├── requirements.txt        # Pinned Python package dependencies
 ├── ml/
-│   ├── preprocess.py       # Resampling, silence trimming, normalization & safe temp files
-│   ├── features.py         # 40-MFCCs, velocity (delta), acceleration (delta-delta)
+│   ├── preprocess.py       # Resampling, spectral noise gating, segmentation, quality & safe temp files
+│   ├── features.py         # MFCCs, delta/delta2, YIN pitch (F0), spectral tone & RMS features
 │   ├── model.py            # Resemblyzer VoiceEncoder + PyTorch VoiceEmbeddingCNN
+│   ├── hybrid_model.py     # HybridVoiceEmbeddingNet (CNN + BiGRU + AttentiveStatsPooling)
+│   ├── antispoof.py        # Acoustic liveness & spoof heuristic check
+│   ├── spoken_digits.py    # Offline 6-digit PocketSphinx JSGF recognizer & edit-distance matcher
 │   ├── dataset.py          # VoxCeleb dataset loader with noise augmentation
-│   ├── train.py            # Speaker classifier training with CrossEntropyLoss & Adam
+│   ├── train.py            # VoiceEmbeddingCNN training script
+│   ├── train_hybrid.py     # HybridVoiceEmbeddingNet CosFace training script
+│   ├── evaluate_hybrid.py  # Hybrid model dev/test evaluation -> ml/hybrid_evaluation.json
 │   └── evaluate.py         # EER, AUC-ROC & threshold benchmarking script
 ├── static/
-│   ├── recorder.js         # Browser audio recorder, PCM WAV encoder & visualizer
+│   ├── recorder.js         # Browser audio recorder, PCM WAV encoder, waveform & API client
 │   └── style.css           # Modern dark-mode UI stylesheet
-└── templates/
-    ├── index.html          # Dual-mode login page (Password & Voice login)
-    ├── register.html       # User registration page
-    └── dashboard.html      # Biometric enrollment & live verification dashboard
+├── templates/
+│   ├── index.html          # Dual-mode login page (Password & Voice login)
+│   ├── register.html       # User registration page
+│   └── dashboard.html      # Enrollment, upload, verification, history & benchmarks dashboard
+└── tests/
+    ├── test_voice_challenge.py # Spoken challenge & gating unit tests
+    └── test_system_e2e.py      # End-to-end auth, audio, antispoof, hybrid & API tests
 ```
+
+---
+
+## 💻 Local Development Setup (Windows / VS Code)
+
+1. **Create / activate the virtual environment & install dependencies:**
+   ```powershell
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+2. **Configure environment variables:**
+   Copy `.env.example` to `.env` and set a strong random `SECRET_KEY`:
+   ```powershell
+   Copy-Item .env.example .env
+   .\venv\Scripts\python.exe -c "import secrets; print('SECRET_KEY=' + secrets.token_hex(32))"
+   ```
+3. **Run the local Flask application:**
+   ```powershell
+   .\venv\Scripts\python.exe app.py
+   ```
+   Open `http://127.0.0.1:5000` in your browser.
+4. **Run the test suite:**
+   ```powershell
+   .\venv\Scripts\python.exe -m unittest discover -s tests -v
+   ```
+5. **(Optional) Train & evaluate the Hybrid CNN-BiGRU model:**
+   ```powershell
+   .\venv\Scripts\python.exe -m ml.train_hybrid --epochs 25
+   .\venv\Scripts\python.exe -m ml.evaluate_hybrid
+   ```
+   *Note:* On VoxCeleb1 (development: 643 genuine / 3,858 impostor trials; test: 666 genuine / 2,664 impostor trials), `HybridVoiceEmbeddingNet` achieved **0.8302 dev / 0.8721 test ROC-AUC** (`ml/hybrid_evaluation.json`). Acoustic anti-spoofing (`ml/antispoof.py`) is a signal-level heuristic paired with the 6-digit random challenge (ASVspoof datasets are not included in this repository).
 
 ---
 

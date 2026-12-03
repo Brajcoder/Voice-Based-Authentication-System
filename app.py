@@ -4,6 +4,8 @@ Integrates SQLite, Auth routes, Voice ML routes, and template rendering.
 """
 
 import os
+from datetime import timedelta
+from pathlib import Path
 from flask import Flask, redirect, url_for, session, render_template, jsonify
 from database import init_db
 from extensions import limiter
@@ -11,8 +13,23 @@ from auth import auth_bp
 from voice import voice_bp
 
 
+def _load_dotenv_if_present() -> None:
+    """Load key=value pairs from local .env if present without overriding existing env vars."""
+    env_path = Path(__file__).resolve().with_name(".env")
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+
+
 def create_app(test_config=None) -> Flask:
     """Application factory for Voice Authentication System."""
+    if test_config is None:
+        _load_dotenv_if_present()
     secret_key = (
         test_config.get("SECRET_KEY")
         if test_config and "SECRET_KEY" in test_config
@@ -21,7 +38,7 @@ def create_app(test_config=None) -> Flask:
     if not secret_key:
         raise RuntimeError(
             "SECRET_KEY is required. Set a unique, random value in the environment "
-            "before starting the application."
+            "or in a local .env file before starting the application."
         )
 
     app = Flask(__name__, instance_relative_config=True)
@@ -30,6 +47,9 @@ def create_app(test_config=None) -> Flask:
     app.config.from_mapping(
         SECRET_KEY=secret_key,
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # Max 16MB upload
+        PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
     )
 
     if test_config:

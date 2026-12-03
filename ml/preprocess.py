@@ -188,3 +188,89 @@ def preprocess_audio(audio_source, target_sr: int = 16000) -> tuple[np.ndarray, 
     cleaned_signal = clean_audio(raw_signal, sr=sr)
     return cleaned_signal, sr
 
+
+def reduce_noise(signal: np.ndarray, sr: int = 16000, prop_decrease: float = 0.70) -> np.ndarray:
+    """
+    Lightweight spectral gating to attenuate stationary background noise.
+    Estimates the noise floor from the quietest 15% of STFT frames and softly
+    attenuates time-frequency bins near or below that floor.
+    """
+    signal = np.asarray(signal, dtype=np.float32)
+    if len(signal) < 1024:
+        return signal
+    stft = librosa.stft(signal, n_fft=1024, hop_length=256)
+    mag = np.abs(stft)
+    phase = np.angle(stft)
+    frame_energy = np.mean(mag, axis=0)
+    k = max(1, int(0.15 * len(frame_energy)))
+    quiet_idx = np.argsort(frame_energy)[:k]
+    noise_profile = np.mean(mag[:, quiet_idx], axis=1, keepdims=True)
+    threshold = noise_profile * 1.5
+    gain = np.where(mag >= threshold, 1.0, np.maximum(1.0 - prop_decrease, mag / (threshold + 1e-8)))
+    cleaned = librosa.istft(mag * gain * np.exp(1j * phase), hop_length=256, length=len(signal))
+    return cleaned.astype(np.float32)
+
+
+def segment_speech(signal: np.ndarray, sr: int = 16000, top_db: float = 25.0) -> list[np.ndarray]:
+    """Segment non-silent speech regions using energy thresholding."""
+    signal = np.asarray(signal, dtype=np.float32)
+    if len(signal) == 0:
+        return []
+    intervals = librosa.effects.split(signal, top_db=top_db)
+    return [signal[start:end] for start, end in intervals if end > start]
+
+
+def analyze_audio_quality(signal: np.ndarray, sr: int = 16000) -> dict:
+    """
+    Compute audio quality diagnostics: total duration, active speech duration,
+    RMS level (dBFS), peak amplitude, clipping ratio, and estimated SNR (dB).
+    """
+    signal = np.asarray(signal, dtype=np.float32)
+    duration = float(len(signal) / sr) if sr > 0 else 0.0
+    if len(signal) == 0:
+        return {
+            "duration_sec": 0.0,
+            "speech_duration_sec": 0.0,
+            "rms_db": -120.0,
+            "peak": 0.0,
+            "clipping_ratio": 0.0,
+            "estimated_snr_db": 0.0,
+            "warnings": ["Empty audio signal."],
+        }
+
+    peak = float(np.max(np.abs(signal)))
+    rms = float(np.sqrt(np.mean(signal ** 2)) + 1e-12)
+    rms_db = float(20.0 * np.log10(rms))
+    clipping_ratio = float(np.mean(np.abs(signal) >= 0.99))
+
+    segments = segment_speech(signal, sr=sr, top_db=25.0)
+    speech_samples = sum(len(seg) for seg in segments)
+    speech_duration = float(speech_samples / sr)
+
+    frame_len = min(512, len(signal))
+    hop = max(1, frame_len // 2)
+    frame_rms = librosa.feature.rms(y=signal, frame_length=frame_len, hop_length=hop)[0]
+    noise_floor = float(np.percentile(frame_rms, 15) + 1e-8)
+    speech_level = float(np.percentile(frame_rms, 90) + 1e-8)
+    snr_db = float(20.0 * np.log10(speech_level / noise_floor))
+
+    warnings = []
+    if speech_duration < 0.5:
+        warnings.append("Very little active speech detected.")
+    if peak < 0.02:
+        warnings.append("Microphone input level is very quiet.")
+    if clipping_ratio > 0.01:
+        warnings.append("Audio clipping detected; move slightly farther from mic.")
+    if snr_db < 8.0:
+        warnings.append("High background noise detected.")
+
+    return {
+        "duration_sec": round(duration, 2),
+        "speech_duration_sec": round(speech_duration, 2),
+        "rms_db": round(rms_db, 1),
+        "peak": round(peak, 4),
+        "clipping_ratio": round(clipping_ratio, 4),
+        "estimated_snr_db": round(snr_db, 1),
+        "warnings": warnings,
+    }
+
