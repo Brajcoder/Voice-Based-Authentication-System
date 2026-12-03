@@ -98,3 +98,20 @@ class SpokenChallengeTests(unittest.TestCase):
                 self.assertLogs(self.app.name, level="ERROR"):
             self.assertEqual(self.submit(dashboard).status_code, 503)
         self.assertEqual(self.submit(dashboard).status_code, 400)
+
+    def test_spoken_digits_normalized_and_cleaned_audio_passed_to_asr(self):
+        challenge = self.challenge()
+        seen_peaks = []
+
+        def fake_asr(sig):
+            seen_peaks.append(float(np.max(np.abs(sig))))
+            return f"  {challenge['phrase'].upper().replace(' ', '   ')}  "
+
+        with patch.object(voice, "recognize_digits", side_effect=fake_asr), \
+                patch.object(voice, "extract_embedding", return_value=self.vector), \
+                patch.object(voice, "compute_similarity", return_value=voice.SIMILARITY_THRESHOLD):
+            resp = self.submit(challenge)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json["logged_in"])
+        self.assertEqual(len(seen_peaks), 1)
+        self.assertAlmostEqual(seen_peaks[0], 0.95, places=4)

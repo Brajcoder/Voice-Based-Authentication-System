@@ -96,6 +96,10 @@ class VoiceRecorder {
    */
   async stop() {
     if (!this.isRecording) return null;
+
+    // Allow the final ScriptProcessorNode buffer (~256ms at 16kHz) to flush
+    // so the end of the last spoken digit is not clipped on stop.
+    await new Promise((resolve) => setTimeout(resolve, 260));
     this.isRecording = false;
 
     if (this.onStateChange) this.onStateChange("stopped");
@@ -116,10 +120,27 @@ class VoiceRecorder {
     // Encode to 16-bit PCM WAV Blob
     this.recordedBlob = this._encodeWav(resampled, this.targetSampleRate);
 
-    // Stop microphone tracks to release hardware
+    // Stop microphone tracks and close AudioContext to release hardware/resources
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((track) => track.stop());
       this.mediaStream = null;
+    }
+    if (this.processorNode) {
+      this.processorNode.disconnect();
+      this.processorNode.onaudioprocess = null;
+      this.processorNode = null;
+    }
+    if (this.analyserNode) {
+      this.analyserNode.disconnect();
+      this.analyserNode = null;
+    }
+    if (this.sourceNode) {
+      this.sourceNode.disconnect();
+      this.sourceNode = null;
+    }
+    if (this.audioContext && this.audioContext.state !== "closed") {
+      await this.audioContext.close();
+      this.audioContext = null;
     }
 
     return this.recordedBlob;

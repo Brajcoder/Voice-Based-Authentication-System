@@ -5,6 +5,7 @@ from threading import local
 import numpy as np
 
 DIGITS = "zero one two three four five six seven eight nine".split()
+_GRAMMAR_DIGITS = DIGITS + ["oh"]
 _decoders = local()
 
 
@@ -13,7 +14,11 @@ def recognize_digits(signal):
 
     if not hasattr(_decoders, "digits"):
         decoder = Decoder(lm=None, samprate=16000, loglevel="FATAL")
-        grammar = "#JSGF V1.0; grammar digits; public <sequence> = (" + " | ".join(DIGITS) + ")+;"
+        grammar = (
+            "#JSGF V1.0; grammar digits; "
+            "<digit> = " + " | ".join(_GRAMMAR_DIGITS) + "; "
+            "public <sequence> = <digit> <digit> <digit> <digit> <digit> <digit>;"
+        )
         decoder.add_jsgf_string("digits", grammar)
         decoder.activate_search("digits")
         _decoders.digits = decoder
@@ -25,4 +30,7 @@ def recognize_digits(signal):
     finally:
         decoder.end_utt()
     hypothesis = decoder.hyp()
-    return hypothesis.hypstr if hypothesis else ""
+    if not hypothesis or not hypothesis.hypstr:
+        return ""
+    words = ["zero" if w == "oh" else w for w in hypothesis.hypstr.lower().split()]
+    return " ".join(words)

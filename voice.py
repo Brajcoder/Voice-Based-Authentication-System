@@ -212,20 +212,24 @@ def verify():
     try:
         audio_data = _get_audio_from_request()
 
-        # Preprocess incoming test audio
+        # Preprocess incoming test audio (trim silence & normalize amplitude before ASR and embedding)
         signal, sr = load_audio(audio_data)
         if not sr <= len(signal) <= 15 * sr or not np.isfinite(signal).all():
             return jsonify(success=False, reason="invalid_audio",
                            error="Record between 1 and 15 seconds of speech."), 400
+        cleaned_signal = clean_audio(signal, sr=sr)
         try:
-            spoken = recognize_digits(signal)
+            spoken = recognize_digits(cleaned_signal)
         except Exception:
             current_app.logger.exception("Spoken challenge recognizer failed")
             return jsonify(success=False, error="Voice verification is temporarily unavailable."), 503
-        if spoken != phrase:
+        normalized_spoken = " ".join(spoken.lower().split())
+        if normalized_spoken != phrase:
+            current_app.logger.info(
+                "Spoken challenge mismatch: expected=%r, got=%r", phrase, normalized_spoken
+            )
             return jsonify(success=False, error="The digits did not match. Record a new challenge.",
                            reason="phrase_mismatch"), 401
-        cleaned_signal = clean_audio(signal, sr=sr)
 
         # Extract embedding from test audio
         test_embedding = extract_embedding(cleaned_signal, sr=sr)

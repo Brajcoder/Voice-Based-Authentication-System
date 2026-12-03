@@ -163,12 +163,13 @@ def extract_embedding_cnn(audio_input, sr: int = 16000, *, model: VoiceEmbedding
     return combined
 
 
-def extract_embedding(audio_input, sr: int = 16000) -> np.ndarray:
+def extract_embedding(audio_input, sr: int = 16000, *, encoder: VoiceEncoder | None = None) -> np.ndarray:
     """
     Extract a normalized 256-dimensional speaker embedding using Resemblyzer VoiceEncoder.
     Accepts file path (str), file-like object, or 1D float32 numpy array.
     """
-    encoder = get_voice_encoder()
+    if encoder is None:
+        encoder = get_voice_encoder()
     try:
         if isinstance(audio_input, str):
             wav = preprocess_wav(audio_input)

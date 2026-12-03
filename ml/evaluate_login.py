@@ -20,12 +20,12 @@ from ml.speaker_splits import DATASET_PATH, SPLIT_FILE
 LEGACY_SINGLE_PAIR_THRESHOLD = 0.6993
 
 
-def make_trials(root, speakers, seed):
+def make_trials(root, speakers, seed, *, suffix=".wav"):
     rng = Random(seed)
     enrollment, probes = {}, {}
     for speaker in speakers:
         by_video = defaultdict(list)
-        for path in sorted((root / speaker).glob("*/*.wav"), key=lambda p: p.as_posix()):
+        for path in sorted((root / speaker).glob(f"*/*{suffix}"), key=lambda p: p.as_posix()):
             by_video[path.parent.name].append(path)
         eligible = sorted(video for video, files in by_video.items() if len(files) >= 3)
         if not eligible or len(by_video) < 2:
