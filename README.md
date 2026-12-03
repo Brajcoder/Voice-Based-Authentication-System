@@ -119,7 +119,8 @@ While the system demonstrates strong verification metrics (3.00% EER), practical
 
 ## 🛡️ Security Features
 
-- **One-time spoken challenges.** `POST /voice/challenge` issues a random six-digit phrase and an opaque ID. SQLite binds the challenge to the browser session and the account being verified. A new challenge replaces the previous one in that session. Each expires after 90 seconds. The server consumes a valid ID atomically on submission, including when the audio fails. Missing or expired challenges require a new recording. A recognizer failure denies verification.
+- **One-time spoken challenges.** `POST /voice/challenge` issues a random six-digit phrase and an opaque ID. PostgreSQL (Supabase) binds the challenge to the browser session and the account being verified. A new challenge replaces the previous one in that session. Each expires after 90 seconds. The server consumes a valid ID atomically (`DELETE ... RETURNING`) on submission, including when the audio fails. Missing or expired challenges require a new recording. A recognizer failure denies verification.
+- **Acoustic Liveness / Anti-Spoofing (`ml/antispoof.py`):** Evaluates spectral flatness, spectral flux, and high-frequency energy ratio independently of speaker matching and phrase recognition.
 
 - **Multi-Sample Enrollment (FIFO Buffer):**
   - Users can enroll up to **3 distinct voice samples** to capture intra-speaker acoustic variation (pitch, morning vs. evening voice, microphone distance).
@@ -186,26 +187,15 @@ pip install -r requirements.txt
 > [!NOTE]
 > Use Python 3.11 for the Render build. On Windows, building Resemblyzer's `webrtcvad` dependency from source requires Microsoft C++ Build Tools.
 
-### 5. Set Environment Variables & Launch
+### 5. Set Environment Variables, Run Migrations & Launch
 
-The system strictly requires the `SECRET_KEY` environment variable for cryptographic session security:
+The system requires `SECRET_KEY` and `DATABASE_URL` (PostgreSQL / Supabase Session Pooler URI) in `.env` or environment variables:
 
-**Windows (PowerShell):**
 ```powershell
-$env:SECRET_KEY = "super-secret-random-key-change-in-production"
-python app.py
-```
-
-**Windows (Command Prompt):**
-```cmd
-set SECRET_KEY=super-secret-random-key-change-in-production
-python app.py
-```
-
-**Linux / macOS (Bash):**
-```bash
-export SECRET_KEY="super-secret-random-key-change-in-production"
-python app.py
+Copy-Item .env.example .env
+# Edit .env to set SECRET_KEY and DATABASE_URL
+.\venv\Scripts\python.exe -m alembic upgrade head
+.\venv\Scripts\python.exe app.py
 ```
 
 Open your browser and navigate to:
@@ -385,21 +375,25 @@ Voice-Based-Authentication-System/
    pip install -r requirements.txt
    ```
 2. **Configure environment variables:**
-   Copy `.env.example` to `.env` and set a strong random `SECRET_KEY`:
+   Copy `.env.example` to `.env` and set a strong random `SECRET_KEY` plus your PostgreSQL / Supabase `DATABASE_URL` (Session Pooler IPv4 URI):
    ```powershell
    Copy-Item .env.example .env
    .\venv\Scripts\python.exe -c "import secrets; print('SECRET_KEY=' + secrets.token_hex(32))"
    ```
-3. **Run the local Flask application:**
+3. **Apply database migrations:**
+   ```powershell
+   .\venv\Scripts\python.exe -m alembic upgrade head
+   ```
+4. **Run the local Flask application:**
    ```powershell
    .\venv\Scripts\python.exe app.py
    ```
    Open `http://127.0.0.1:5000` in your browser.
-4. **Run the test suite:**
+5. **Run the test suite:**
    ```powershell
    .\venv\Scripts\python.exe -m unittest discover -s tests -v
    ```
-5. **(Optional) Train & evaluate the Hybrid CNN-BiGRU model:**
+6. **(Optional) Train & evaluate the Hybrid CNN-BiGRU model:**
    ```powershell
    .\venv\Scripts\python.exe -m ml.train_hybrid --epochs 25
    .\venv\Scripts\python.exe -m ml.evaluate_hybrid

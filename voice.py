@@ -230,13 +230,14 @@ def verify():
                            error="Record between 1 and 15 seconds of speech."), 400
         quality = analyze_audio_quality(signal, sr=sr)
         antispoof = check_liveness_and_spoof(signal, sr=sr)
-        denoised_signal = reduce_noise(signal, sr=sr)
-        cleaned_signal = clean_audio(denoised_signal, sr=sr)
+        asr_signal = clean_audio(signal, sr=sr)
         try:
-            spoken = recognize_digits(cleaned_signal)
+            spoken = recognize_digits(asr_signal)
         except Exception:
             current_app.logger.exception("Spoken challenge recognizer failed")
             return jsonify(success=False, error="Voice verification is temporarily unavailable."), 503
+        denoised_signal = reduce_noise(signal, sr=sr)
+        cleaned_signal = clean_audio(denoised_signal, sr=sr)
         is_phrase_match, normalized_spoken = challenge_matches(spoken, phrase)
         event_kind = "voice_login" if is_login_attempt else "voice_verify"
         if not is_phrase_match:
