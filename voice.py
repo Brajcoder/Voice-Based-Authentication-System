@@ -14,6 +14,7 @@ from database import (
     get_user_by_id,
     get_user_by_username,
     save_voice_embedding,
+    save_voice_enrollment,
     delete_voice_embedding,
     embeddings_list_to_bytes,
     bytes_to_embeddings_list,
@@ -133,24 +134,18 @@ def enroll():
         # Also serialize latest single embedding for backward compatibility with voice_embedding column
         single_bytes = embedding_to_bytes(new_embedding)
 
-        # Save to database
-        success = save_voice_embedding(
+        count = len(existing_embeddings)
+        success = save_voice_enrollment(
             user_id,
+            user["username"],
             embedding_bytes=single_bytes,
             embeddings_list_bytes=list_bytes,
+            details=f"Sample {count}/3 (SNR {quality['estimated_snr_db']} dB)",
         )
 
         if not success:
             return jsonify({"success": False, "error": "Database update failed."}), 500
 
-        count = len(existing_embeddings)
-        record_auth_event(
-            user_id,
-            user["username"],
-            "voice_enroll",
-            True,
-            details=f"Sample {count}/3 (SNR {quality['estimated_snr_db']} dB)",
-        )
         return jsonify({
             "success": True,
             "message": f"Voice signature sample {count}/3 successfully enrolled!",
@@ -235,13 +230,14 @@ def verify():
                            error="Record between 1 and 15 seconds of speech."), 400
         quality = analyze_audio_quality(signal, sr=sr)
         antispoof = check_liveness_and_spoof(signal, sr=sr)
-        denoised_signal = reduce_noise(signal, sr=sr)
-        cleaned_signal = clean_audio(denoised_signal, sr=sr)
+        asr_signal = clean_audio(signal, sr=sr)
         try:
-            spoken = recognize_digits(cleaned_signal)
+            spoken = recognize_digits(asr_signal)
         except Exception:
             current_app.logger.exception("Spoken challenge recognizer failed")
             return jsonify(success=False, error="Voice verification is temporarily unavailable."), 503
+        denoised_signal = reduce_noise(signal, sr=sr)
+        cleaned_signal = clean_audio(denoised_signal, sr=sr)
         is_phrase_match, normalized_spoken = challenge_matches(spoken, phrase)
         event_kind = "voice_login" if is_login_attempt else "voice_verify"
         if not is_phrase_match:

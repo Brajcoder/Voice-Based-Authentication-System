@@ -15,6 +15,7 @@ scipy==1.15.3
 soundfile==0.13.1
 Resemblyzer==0.1.4
 pocketsphinx==5.0.4
+faster-whisper>=1.2.0
 # Resemblyzer's webrtcvad dependency imports pkg_resources at runtime.
 setuptools==80.9.0
 

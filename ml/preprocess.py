@@ -191,24 +191,27 @@ def preprocess_audio(audio_source, target_sr: int = 16000) -> tuple[np.ndarray, 
 
 def reduce_noise(signal: np.ndarray, sr: int = 16000, prop_decrease: float = 0.70) -> np.ndarray:
     """
-    Lightweight spectral gating to attenuate stationary background noise.
-    Estimates the noise floor from the quietest 15% of STFT frames and softly
-    attenuates time-frequency bins near or below that floor.
+    Fast vectorized spectral gating using scipy.signal STFT/ISTFT to attenuate
+    stationary background noise without librosa/numba warmup overhead.
     """
+    from scipy.signal import istft, stft
+
     signal = np.asarray(signal, dtype=np.float32)
     if len(signal) < 1024:
         return signal
-    stft = librosa.stft(signal, n_fft=1024, hop_length=256)
-    mag = np.abs(stft)
-    phase = np.angle(stft)
+    _, _, zxx = stft(signal, fs=sr, nperseg=1024, noverlap=768)
+    mag = np.abs(zxx)
+    phase = np.angle(zxx)
     frame_energy = np.mean(mag, axis=0)
     k = max(1, int(0.15 * len(frame_energy)))
-    quiet_idx = np.argsort(frame_energy)[:k]
+    quiet_idx = np.argpartition(frame_energy, k - 1)[:k]
     noise_profile = np.mean(mag[:, quiet_idx], axis=1, keepdims=True)
     threshold = noise_profile * 1.5
     gain = np.where(mag >= threshold, 1.0, np.maximum(1.0 - prop_decrease, mag / (threshold + 1e-8)))
-    cleaned = librosa.istft(mag * gain * np.exp(1j * phase), hop_length=256, length=len(signal))
-    return cleaned.astype(np.float32)
+    _, cleaned = istft(mag * gain * np.exp(1j * phase), fs=sr, nperseg=1024, noverlap=768)
+    if len(cleaned) < len(signal):
+        cleaned = np.pad(cleaned, (0, len(signal) - len(cleaned)))
+    return cleaned[: len(signal)].astype(np.float32)
 
 
 def segment_speech(signal: np.ndarray, sr: int = 16000, top_db: float = 25.0) -> list[np.ndarray]:
@@ -222,7 +225,7 @@ def segment_speech(signal: np.ndarray, sr: int = 16000, top_db: float = 25.0) ->
 
 def analyze_audio_quality(signal: np.ndarray, sr: int = 16000) -> dict:
     """
-    Compute audio quality diagnostics: total duration, active speech duration,
+    Compute fast audio quality diagnostics: total duration, active speech duration,
     RMS level (dBFS), peak amplitude, clipping ratio, and estimated SNR (dB).
     """
     signal = np.asarray(signal, dtype=np.float32)
@@ -243,16 +246,24 @@ def analyze_audio_quality(signal: np.ndarray, sr: int = 16000) -> dict:
     rms_db = float(20.0 * np.log10(rms))
     clipping_ratio = float(np.mean(np.abs(signal) >= 0.99))
 
-    segments = segment_speech(signal, sr=sr, top_db=25.0)
-    speech_samples = sum(len(seg) for seg in segments)
-    speech_duration = float(speech_samples / sr)
-
     frame_len = min(512, len(signal))
     hop = max(1, frame_len // 2)
-    frame_rms = librosa.feature.rms(y=signal, frame_length=frame_len, hop_length=hop)[0]
+    n_frames = max(1, (len(signal) - frame_len) // hop + 1)
+    if len(signal) >= frame_len:
+        idx = np.arange(frame_len)[None, :] + (np.arange(n_frames) * hop)[:, None]
+        frames = signal[idx]
+        frame_rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    else:
+        frame_rms = np.array([rms], dtype=np.float32)
+
     noise_floor = float(np.percentile(frame_rms, 15) + 1e-8)
     speech_level = float(np.percentile(frame_rms, 90) + 1e-8)
     snr_db = float(20.0 * np.log10(speech_level / noise_floor))
+
+    # Active speech frames (within 25 dB of peak frame RMS)
+    active_thresh = float(np.max(frame_rms)) * (10.0 ** (-25.0 / 20.0))
+    speech_duration = float(np.sum(frame_rms >= active_thresh) * hop / sr) if sr > 0 else 0.0
+    speech_duration = min(duration, speech_duration)
 
     warnings = []
     if speech_duration < 0.5:

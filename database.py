@@ -224,6 +224,39 @@ def save_voice_embedding(
     return res.rowcount > 0
 
 
+def save_voice_enrollment(
+    user_id: int,
+    username: str,
+    embedding_bytes: bytes,
+    embeddings_list_bytes: bytes,
+    details: str,
+) -> bool:
+    """Save voice enrollment embeddings and log the event in a single DB transaction."""
+    with _get_engine().begin() as conn:
+        res = conn.execute(
+            text(
+                """
+                UPDATE users
+                SET voice_embedding = :emb, voice_embeddings_list = :embs,
+                    is_enrolled = 1, enrolled_at = CURRENT_TIMESTAMP
+                WHERE id = :id
+                """
+            ),
+            {"emb": embedding_bytes, "embs": embeddings_list_bytes, "id": user_id},
+        )
+        if res.rowcount > 0:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO auth_logs (user_id, username, event_type, success, score, details)
+                    VALUES (:user_id, :username, 'voice_enroll', 1, NULL, :details)
+                    """
+                ),
+                {"user_id": user_id, "username": username, "details": details},
+            )
+    return res.rowcount > 0
+
+
 def save_voice_embeddings_list(
     user_id: int,
     embeddings_list_bytes: bytes,
